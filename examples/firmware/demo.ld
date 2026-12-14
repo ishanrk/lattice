@@ -1,7 +1,7 @@
 ENTRY(Reset_Handler)
 MEMORY {
     FLASH (rx) : ORIGIN = 0, LENGTH = 256K
-    SRAM (rw)  : ORIGIN = 0x20000000, LENGTH = 1K
+    SRAM (rw)  : ORIGIN = 0x20000000, LENGTH = sram_bytes
 }
 stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
 SECTIONS {

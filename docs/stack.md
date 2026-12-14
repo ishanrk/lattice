@@ -50,7 +50,16 @@ The same control-flow analysis starts at `verify_image`, whose tail branch to
 for the linked demo. With a 688-byte workspace, the bound places SP at or above
 `0x200002e0`, 48 bytes above the workspace end at `0x200002b0`.
 
-The test changes the initial SP, reset vector, call target, stop loop and
+For the [fixed-key demo](../examples/firmware/README.md), use `--fixed` in place
+of `--firmware` and pass `build/fixed/demo.elf`. The initial SP is `0x20000200`.
+The same reset stub and caller contribute zero stack bytes at the deepest call.
+The bound is **200 bytes from reset**, consisting of 120 bytes in
+`lat_fixed_verify`, 24 in `tiny_absorb` and 56 in `tiny_perm`. The stack stays at
+or above `0x20000138`, leaving 40 bytes above the end of the 272-byte workspace
+at `0x20000110`. Use `--max-stack 200` to enforce that bound and pass `--fixed`
+to the negative test as well.
+
+For each profile the test changes the initial SP, reset vector, call target, stop loop and
 workspace size in separate in-memory copies and requires each to be rejected.
 The reset profile is specific to this demo. Other startup code and interrupt
 handling need separate analysis.
@@ -66,6 +75,8 @@ handling need separate analysis.
 3. Propagate an exact SP depth and saved register list from each function entry.
    A join, including a loop back edge, must have identical incoming frames.
    Model pushes, matching restores and fixed immediate SP adjustments.
+   A function may delay saving registers until after an early return branch.
+   A push requires the entering SP and an empty saved register list.
    Every return restores the entering SP. Calls require eight-byte alignment.
 4. For each function, take the maximum of its own peak and the sum of the live
    depth at each call plus the callee's bound. Tail branches to another function

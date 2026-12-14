@@ -20,15 +20,17 @@ def check(ok, reason):
         raise ValueError(reason)
 
 
-DEMO_WORKSPACE = 688
+DEMO_LAYOUT = (1024, 688)
+FIXED_LAYOUT = (512, 272)
 
 
-def check_reset(elf, loads, text):
-    """Validate the exact reset stub and 1 KiB SRAM layout from demo.ld."""
+def check_reset(elf, loads, text, fixed):
+    """Validate the exact reset stub and SRAM layout from demo.ld."""
+    limit, workspace = FIXED_LAYOUT if fixed else DEMO_LAYOUT
     vectors, = [s for s in elf.iter_sections() if s.name == ".vectors"]
     vector_load, = [p for p in loads if p["p_vaddr"] == 0]
     check(vectors["sh_addr"] == 0 and vectors["sh_flags"] == 2
-          and vectors.data() == struct.pack("<II", 0x20000400, 9)
+          and vectors.data() == struct.pack("<II", 0x20000000 + limit, 9)
           and vector_load["p_flags"] == 4 and vector_load["p_paddr"] == 0
           and vector_load["p_memsz"] == vector_load["p_filesz"] == 8
           and vector_load["p_offset"] == vectors["sh_offset"], "unexpected reset vectors")
@@ -37,7 +39,7 @@ def check_reset(elf, loads, text):
     check(work.name == ".workspace" and work["sh_type"] == "SHT_NOBITS"
           and ram["p_flags"] == 6 and ram["p_filesz"] == 0
           and ram["p_paddr"] == ram["p_vaddr"] == work["sh_addr"] == 0x20000000
-          and ram["p_memsz"] == work["sh_size"] == DEMO_WORKSPACE, "unexpected SRAM layout")
+          and ram["p_memsz"] == work["sh_size"] == workspace, "unexpected SRAM layout")
     # At 0x08, BL 0x10 sets LR to 0x0d. At 0x0c, B.W 0x0c loops without touching SP.
     check(text.data()[:8] == bytes.fromhex("00f002f8 fff7febf"), "unexpected reset stub")
     table = elf.get_section_by_name(".symtab")
@@ -49,8 +51,9 @@ def check_reset(elf, loads, text):
     return vector_load
 
 
-def functions(image, firmware=False):
+def functions(image, firmware=False, fixed=False):
     """Accept only the mapping and layout produced by the test's M4 linker script."""
+    firmware = firmware or fixed
     elf = ELFFile(BytesIO(image))
     check(elf.elfclass == 32 and elf.little_endian and elf["e_machine"] == "EM_ARM"
           and elf["e_type"] == "ET_EXEC", "need a linked little-endian ARM32 ELF")
@@ -68,7 +71,7 @@ def functions(image, firmware=False):
     check(code["p_flags"] == 5 and code["p_vaddr"] == code["p_paddr"] == base
           and code["p_memsz"] == code["p_filesz"] == size
           and code["p_offset"] == text["sh_offset"], "executable segment mismatch")
-    vectors = check_reset(elf, loads, text) if firmware else None
+    vectors = check_reset(elf, loads, text, fixed) if firmware else None
     for p in loads:
         check(p is code or p is vectors or p["p_vaddr"] >= base + size, "overlapping load segments")
     for s in elf.iter_sections():
@@ -113,8 +116,8 @@ def functions(image, firmware=False):
 
 # These are Capstone instruction IDs by name, independent of condition and width.
 PLAIN = set("""
-add and asr bfc bic clz cmp eor ldm ldr ldrb ldrd ldrh lsl lsr mls mov movt
-mul mvn orr rsb smmul stm str strb strd strh sub teq ubfx udiv umlal umull uxtab uxtb uxth
+add and asr bfc bic clz cmp eor ldm ldr ldrb ldrd ldrh lsl lsr mla mls mov movt
+mul mvn orr rsb smlal smmul stm str strb strd strh sub teq ubfx udiv umlal umull uxtab uxtb uxth
 """.split())
 FLOW = {"b", "bl", "bx", "cbz", "cbnz", "pop"}
 
@@ -187,7 +190,9 @@ def frame(base, body, entries):
         predicated = a in guarded
         where = f"{a:#x}: unsupported frame or target for {ins.mnemonic} {ins.op_str}"
         if op == "push":
-            check(a == base and not predicated and regs and regs[-1] == LR and len(regs) == len(args)
+            # A compiler can postpone the save until after a leaf fast path.
+            check(depth == 0 and not saved and not predicated and regs
+                  and regs[-1] == LR and len(regs) == len(args)
                   and not {SP, PC}.intersection(regs) and len(set(regs)) == len(regs), where)
             saved = regs
             depth = 4 * len(regs)
@@ -267,31 +272,34 @@ def analyze(bodies):
                 path=entry["path"], functions=results)
 
 
-def analyze_image(image, firmware=False):
-    report = analyze(functions(image, firmware))
-    if firmware:
+def analyze_image(image, firmware=False, fixed=False):
+    report = analyze(functions(image, firmware, fixed))
+    if firmware or fixed:
+        limit, workspace = FIXED_LAYOUT if fixed else DEMO_LAYOUT
         bound = report["stack_bytes"]
-        check(bound + DEMO_WORKSPACE <= 1024, "stack would overlap workspace")
+        check(bound + workspace <= limit, "stack would overlap workspace")
         path = [["Reset_Handler", 0]] + report["path"]
         call = dict(pc="0x8", kind="call", callee="verify_image", depth=0)
         report["functions"]["Reset_Handler"] = dict(local=0, bound=bound, path=path,
             calls=[call], instructions=2, reachable=2)
-        report.update(entry="Reset_Handler", path=path, workspace_bytes=DEMO_WORKSPACE,
-                      spare_bytes=1024 - DEMO_WORKSPACE - bound)
+        report.update(entry="Reset_Handler", path=path, workspace_bytes=workspace,
+                      spare_bytes=limit - workspace - bound)
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
-    parser.add_argument("--firmware", action="store_true", help="require the firmware demo reset image")
+    demos = parser.add_mutually_exclusive_group()
+    demos.add_argument("--firmware", action="store_true", help="require the 1 KiB reset image")
+    demos.add_argument("--fixed", action="store_true", help="require the 512-byte fixed-key reset image")
     parser.add_argument("--json", type=Path, help="write frames, edges and bound")
     parser.add_argument("--max-stack", type=int, help="fail if the static SP bound exceeds this many bytes")
     args = parser.parse_args()
     if args.json and args.json.exists() and args.json.samefile(args.elf):
         parser.error("JSON output must differ from the ELF")
     image = args.elf.read_bytes()
-    report = analyze_image(image, args.firmware)
+    report = analyze_image(image, args.firmware, args.fixed)
     digest = hashlib.sha256(image).hexdigest()
     report["elf_sha256"] = digest
     if args.max_stack is not None:
@@ -305,8 +313,8 @@ def main():
     print("Path", " -> ".join(f"{n} (+{d})" for n, d in report["path"]))
     print(f"Static SP bound from {report['entry']}: {report['stack_bytes']} bytes")
 
-    if args.firmware:
-        print(f"SRAM: {DEMO_WORKSPACE} bytes workspace, {report['spare_bytes']} bytes spare")
+    if args.firmware or args.fixed:
+        print(f"SRAM: {report['workspace_bytes']} bytes workspace, {report['spare_bytes']} bytes spare")
 
 
 if __name__ == "__main__":

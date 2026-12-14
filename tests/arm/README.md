@@ -8,11 +8,11 @@ The verifier accepted all nine valid inputs and rejected all nine single-bit cha
 
 | Mode | Workspace bytes | Stack bytes | Combined bytes | ML-DSA-44 instructions | ML-DSA-65 instructions | ML-DSA-87 instructions |
 |---|---:|---:|---:|---:|---:|---:|
-| Minimal | 688 | 288 | 976 | 21,185,917 | 39,164,728 | 71,702,659 |
-| Compact | 1,360 | 288 | 1,648 | 5,908,980 | 10,554,895 | 18,409,121 |
-| Fast | 1,936 | 288 | 2,224 | 5,744,784 | 10,247,347 | 17,833,841 |
+| Minimal | 688 | 288 | 976 | 20,956,472 | 38,735,249 | 71,011,194 |
+| Compact | 1,360 | 288 | 1,648 | 5,675,291 | 10,117,424 | 17,702,664 |
+| Fast | 1,936 | 288 | 2,224 | 5,511,143 | 9,809,966 | 17,127,552 |
 
-For ML-DSA-87, moving from minimal to compact used 672 more bytes and reduced the observed instruction count by 74%. The next 576 bytes saved about 3%. Code and constants occupied 5,244 bytes, comprising 4,088 bytes of `.text` and 1,156 bytes of `.rodata`. The separate `.ARM.exidx` section occupied 16 bytes.
+For ML-DSA-87, moving from minimal to compact used 672 more bytes and reduced the observed instruction count by 75%. The next 576 bytes saved about 3%. Code and constants occupied 5,260 bytes, comprising 4,104 bytes of `.text` and 1,156 bytes of `.rodata`. The separate `.ARM.exidx` section occupied 16 bytes.
 
 ## Run
 

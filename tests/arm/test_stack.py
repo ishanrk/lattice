@@ -28,6 +28,10 @@ class TestStack(unittest.TestCase):
         # IT EQ, POPEQ {r4,pc}. A skipped return retains its frame.
         self.assertEqual(run("10b5 08bf 10bd 81b0 01b0 10bd")["stack_bytes"], 12)
 
+    def test_delayed_save(self):
+        # CBZ r0, exit. Only the fallthrough path needs PUSH and POP.
+        self.assertEqual(run("08b1 10b5 10bd 7047")["stack_bytes"], 8)
+
     def test_bad_code(self):
         cases = {
             "indirect call": "8047 7047",
@@ -38,6 +42,8 @@ class TestStack(unittest.TestCase):
             "frame conflict": "00d0 81b0 7047",
             "stack underflow": "01b0 7047",
             "missing restore": "81b0 7047",
+            "nested register save": "10b5 10b5 10bd",
+            "save in allocated frame": "81b0 10b5 10bd",
             "wrong saved mask": "10b5 04bd",
             "overwritten LR": "10b5 0190 10bd",
             "lost LR": "8646 7047",

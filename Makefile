@@ -182,3 +182,9 @@ header: | build
 
 package-test:
 	$(PYTHON) tests/test_package.py
+
+.PHONY: firmware-fixed
+firmware-fixed:
+	$(M4_PYTHON) examples/firmware/demo.py --fixed
+	$(M4_PYTHON) tests/arm/stack.py --fixed build/fixed/demo.elf --max-stack 200 --json build/fixed/stack.json
+	$(M4_PYTHON) tests/arm/test_firmware_stack.py --fixed build/fixed/demo.elf

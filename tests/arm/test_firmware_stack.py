@@ -12,12 +12,14 @@ from stack import analyze_image
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
-    image = parser.parse_args().elf.read_bytes()
-    report = analyze_image(image, firmware=True)
+    parser.add_argument("--fixed", action="store_true", help="test the fixed-key reset image")
+    args = parser.parse_args()
+    image = args.elf.read_bytes()
+    report = analyze_image(image, firmware=True, fixed=args.fixed)
     if report["entry"] != "Reset_Handler" or report["path"][:2] != [
             ["Reset_Handler", 0], ["verify_image", 0]]:
         raise SystemExit("unexpected reset path")
-    if report["stack_bytes"] + report["spare_bytes"] != 336:
+    if report["stack_bytes"] + report["spare_bytes"] != (240 if args.fixed else 336):
         raise SystemExit("unexpected SRAM budget")
 
     elf = ELFFile(BytesIO(image))
@@ -36,7 +38,7 @@ def main():
         copy = bytearray(image)
         copy[offset] ^= 1
         try:
-            analyze_image(copy, firmware=True)
+            analyze_image(copy, firmware=True, fixed=args.fixed)
         except ValueError as exc:
             if error not in str(exc):
                 raise
