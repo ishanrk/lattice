@@ -166,3 +166,19 @@ stream: build/liblattice.so
 	$(PYTHON) tests/test_stream.py build/liblattice.so
 
 test: stream
+
+build/lattice-verify: tools/verify.c src/tiny.c src/tiny_xof.c src/stream.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tools/verify.c src/tiny.c src/tiny_xof.c src/stream.c $(LDFLAGS) -o $@
+
+.PHONY: cli cli-test package-test header
+cli: build/lattice-verify
+
+cli-test: cli
+	$(PYTHON) tests/cli.py build/lattice-verify
+	$(PYTHON) tests/cli_memory.py build/lattice-verify
+
+header: | build
+	$(PYTHON) scripts/amalgamate.py > build/lattice_verify.h
+
+package-test:
+	$(PYTHON) tests/test_package.py

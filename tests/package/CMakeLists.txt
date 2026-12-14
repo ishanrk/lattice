@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.21)
+project(independent_consumer LANGUAGES C CXX)
+
+add_executable(consumer main.cpp stream.c)
+set_target_properties(consumer PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS OFF
+                                       CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS OFF)
+if(DEFINED LATTICE_SOURCE)
+    add_subdirectory("${LATTICE_SOURCE}" "verifier source")
+    target_link_libraries(consumer PRIVATE lattice::verify)
+elseif(DEFINED LATTICE_PREFIX)
+    find_package(lattice CONFIG REQUIRED COMPONENTS verify PATHS "${LATTICE_PREFIX}" NO_DEFAULT_PATH)
+    target_link_libraries(consumer PRIVATE lattice::verify)
+else()
+    target_compile_definitions(consumer PRIVATE SINGLE_HEADER)
+    target_sources(consumer PRIVATE implementation.c)
+endif()
+file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/consumer-$<CONFIG>.txt" CONTENT "$<TARGET_FILE:consumer>")
