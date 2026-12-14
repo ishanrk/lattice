@@ -17,7 +17,7 @@ build/liblattice.so: $(SOURCES) $(HEADERS) Makefile | build
 build/portable.so: $(SOURCES) $(HEADERS) Makefile | build
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -DLAT_SHAKE4_FORCE_PORTABLE -DLAT_NO_SIMD_FILTER -fPIC -shared $(SOURCES) $(LDFLAGS) -o $@
 
-test: build/liblattice.so build/portable.so
+test: build/liblattice.so build/portable.so test-matrix prove probes
 	$(PYTHON) tests/test_geometry.py
 	$(PYTHON) -m unittest discover -s tests -p test_tails.py
 	$(PYTHON) tests/test_corpus.py --lib build/liblattice.so
@@ -30,21 +30,19 @@ clean:
 	rm -rf build
 
 build/test_filter: tests/test_filter.c src/reject.c $(HEADERS) | build
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tests/test_filter.c src/reject.c $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -UNDEBUG tests/test_filter.c src/reject.c $(LDFLAGS) -o $@
 
 build/test_filter_portable: tests/test_filter.c src/reject.c $(HEADERS) | build
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -DLAT_NO_SIMD_FILTER tests/test_filter.c src/reject.c $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -UNDEBUG -DLAT_NO_SIMD_FILTER tests/test_filter.c src/reject.c $(LDFLAGS) -o $@
 
 build/test_queue: tests/test_queue.c src/matrix.c src/reject.c $(HEADERS) | build
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tests/test_queue.c src/matrix.c src/reject.c $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -UNDEBUG tests/test_queue.c src/matrix.c src/reject.c $(LDFLAGS) -o $@
 
 .PHONY: test-matrix
 test-matrix: build/test_filter build/test_filter_portable build/test_queue
 	./build/test_filter
 	./build/test_filter_portable
 	./build/test_queue
-
-test: test-matrix
 
 BTVG ?= ../btvg
 NATIVE ?= ../mlkem-native
@@ -66,8 +64,6 @@ dsa: build/liblattice.so
 prove:
 	CC="$(CC)" $(PYTHON) scripts/prove_round.py
 
-test: prove
-
 .PHONY: bench
 bench: | build
 	CC="$(CC)" $(PYTHON) bench/run.py --csv build/bench.csv
@@ -84,8 +80,10 @@ build/census: scripts/census.c | build
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $< $(LDFLAGS) -o $@
 
 .PHONY: probes
-probes: build/liblattice.so build/portable.so build/census
+probes: build/liblattice.so build/portable.so build/census minimum probe-header
 	./build/census
+	$(PYTHON) scripts/diagram.py > build/layout.svg
+	cmp docs/layout.svg build/layout.svg
 	$(PYTHON) scripts/probes.py
 	$(PYTHON) scripts/probes.py --lib build/portable.so
 	$(PYTHON) scripts/layout.py AAAA BBBB CCCC DDDD
@@ -93,16 +91,12 @@ probes: build/liblattice.so build/portable.so build/census
 	$(PYTHON) scripts/layout.py AAA ABB BBC
 	$(PYTHON) scripts/layout.py AAB AAB BBC
 
-test: probes
-
 build/minimum: scripts/minimum.c | build
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $< $(LDFLAGS) -o $@
 
 .PHONY: minimum
 minimum: build/minimum
 	./build/minimum
-
-probes: minimum
 
 build/test_probes: tests/test_probes.c vectors/transpose.h $(SOURCES) $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tests/test_probes.c $(SOURCES) $(LDFLAGS) -o $@
@@ -112,5 +106,3 @@ probe-header: build/test_probes
 	$(PYTHON) scripts/export_probes.py > build/transpose.h
 	cmp vectors/transpose.h build/transpose.h
 	./build/test_probes
-
-probes: probe-header
