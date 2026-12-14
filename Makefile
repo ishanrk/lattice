@@ -23,6 +23,8 @@ test: build/liblattice.so build/portable.so
 	$(PYTHON) tests/test_corpus.py --lib build/liblattice.so
 	$(PYTHON) tests/test_shake.py build/liblattice.so
 	$(PYTHON) tests/test_shake.py build/portable.so
+	$(PYTHON) tests/test_ball.py build/liblattice.so
+	$(PYTHON) tests/test_ball.py build/portable.so
 
 clean:
 	rm -rf build
@@ -54,3 +56,8 @@ corpus: build/liblattice.so build/portable.so
 
 native: build/liblattice.so
 	$(PYTHON) tests/native/run.py --mlkem-native "$(NATIVE)" --btvg "$(BTVG)" --backend "$(BACKEND)"
+
+DSA_SUITE ?= ../crypto-benchmark
+.PHONY: dsa
+dsa: build/liblattice.so
+	$(PYTHON) tests/replay_ball.py --repo "$(DSA_SUITE)" --lib build/liblattice.so
