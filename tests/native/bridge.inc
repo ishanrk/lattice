@@ -71,3 +71,13 @@ void mlk_gen_matrix(mlk_polymat *a, const uint8_t seed[MLKEM_SYMBYTES],
                 if (a->vec[row].vec[col].coeffs[n] != expected.vec[row].vec[col].coeffs[n])
                     replay_fail("coefficient mismatch with mlkem-native");
 }
+
+/* A probe supplies only rho. Compare the tiled output to the upstream
+ * generator in each orientation without constructing a full key pair. */
+void replay_matrix_pair(const uint8_t rho[MLKEM_SYMBYTES])
+{
+    mlk_polymat a;
+    replay_policy = LAT_TILED;
+    mlk_gen_matrix(&a, rho, 0);
+    mlk_gen_matrix(&a, rho, 1);
+}

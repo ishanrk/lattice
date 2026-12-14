@@ -5,6 +5,7 @@
 
 extern unsigned replay_policy, replay_calls[2];
 extern uint8_t replay_trace[4][2];
+extern void replay_matrix_pair(const uint8_t rho[MLKEM_SYMBYTES]);
 
 #define LEVEL MLK_CONFIG_PARAMETER_SET
 #define READ(x) do { if (fread((x), 1, sizeof(x), stdin) != sizeof(x)) return 2; } while (0)
@@ -27,6 +28,16 @@ int main(void)
         if (policy == EOF) break;
         replay_policy = (unsigned)policy;
         replay_calls[0] = replay_calls[1] = 0;
+        if (policy == 0xff) {
+            uint8_t rho[MLKEM_SYMBYTES];
+            READ(rho);
+            replay_matrix_pair(rho);
+            if (!called(1, 1))
+                return 8;
+            WRITE(replay_trace[0]);
+            WRITE(replay_trace[1]);
+            continue;
+        }
         READ(coins);
         READ(m);
         READ(modified);

@@ -21,6 +21,18 @@ By default the upstream code uses its portable C backend. On a compatible x86-64
 2. Every case exercises the scalar, lockstep, packed and tiled policies. For each policy, the test requires exactly one ordinary expansion for key generation, one transposed expansion for encapsulation and one transposed expansion per decapsulation. It checks both serialized keys, the ciphertext and all shared secrets against the published bytes. Each case includes valid decapsulation and implicit rejection of the corpus's modified ciphertext.
 3. For the upstream expansion, the script counts logical four-way and scalar Keccak permutations at the FIPS 202 call sites. It compares these counts against a prediction from the published three-byte iteration counts for each matrix entry. The reference groups four consecutive entries at a time. ML-KEM-768 has one remaining scalar entry. For the ML-KEM-1024 tier 1 case, the expected four-way call counts are 16 for the matrix and 15 for its transpose. These numbers count permutation calls, independent of how the processor executes them.
 
-Each backend checks 364 complete case and policy combinations, covering 1,456 matrix calls. A failure stops the run. The intermediate files disappear when the script exits. No test results depend on a network connection after the checkouts are available.
+Each backend checks 364 complete case and policy combinations, covering 1,456 matrix calls. The separate probe check below adds 132 matrix calls. A failure stops the run. The intermediate files disappear when the script exits. No test results depend on a network connection after the checkouts are available.
+
+## Transpose probes
+
+The same command reads [66 public matrix seeds](../../vectors/transpose.csv) and regenerates each seed from its counter. These probes exercise matrix generation only. Each probe compares the tiled sampler against the original upstream generator in both orientations, coefficient by coefficient. The recorded upstream four-way call counts must match `row_A` and `row_AT`. The scalar count must be three per orientation at dimension three and zero at dimension four.
+
+| Parameter set | Probes | Different upstream counts | Compact subset | Different counts in subset |
+|---|---:|---:|---:|---:|
+| ML-KEM-768 | 12 | 6 | 3 | 1 |
+| ML-KEM-1024 | 54 | 24 | 24 | 10 |
+| **Total** | **66** | **30** | **27** | **11** |
+
+The compact subset is included in the 66 probes. These inputs were chosen to exercise different placements of two refills. The frequencies above do not estimate how often a random key changes the call count.
 
 This adapter is only for the public test vectors. It uses deterministic interfaces, global test counters and a second matrix for comparison. The extra work makes it unsuitable for timing measurements. Passing this test does not establish production security, formal verification or standards certification.

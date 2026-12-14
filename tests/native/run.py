@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Compare lattice with mlkem-native and all published BTVG-MLKEM v1 cases."""
 import argparse
+import csv
+import hashlib
 import io
 import json
 import os
@@ -18,6 +20,8 @@ SETS = {
     1024: ("mlkem1024-n17-hFD044788", 17),
 }
 POLICIES = (0, 1, 2, 3)
+# All probes, asymmetric probes, compact subset, asymmetric compact probes.
+PROBES = {768: (12, 6, 3, 1), 1024: (54, 24, 24, 10)}
 
 
 def git(repo, *args):
@@ -112,7 +116,42 @@ def cases(repo, level):
         yield inputs, fields
 
 
-def run_level(args, tmp, level):
+def run_probes(exe, level, rows):
+    k = level // 256
+    selected = [row for row in rows if int(row["k"]) == k]
+    request = bytearray()
+    for row in selected:
+        d = int(row["counter"]).to_bytes(32, "little")
+        rho = hashlib.sha3_512(d + bytes([k])).digest()[:32]
+        if row["rho"] != rho.hex() or row["compact"] not in ("0", "1"):
+            raise SystemExit(f"Invalid ML-KEM-{level} probe at counter {row['counter']}")
+        request.append(0xff)
+        request.extend(rho)
+    trace = subprocess.check_output([exe], input=bytes(request))
+    if len(trace) != 4 * len(selected):
+        raise SystemExit(f"Unexpected ML-KEM-{level} probe trace length")
+    scalar = 3 if k == 3 else 0
+    different = compact = compact_different = 0
+    for i, row in enumerate(selected):
+        observed = tuple(trace[4*i:4*i+4])
+        expected = (int(row["row_A"]), scalar, int(row["row_AT"]), scalar)
+        if observed != expected:
+            raise SystemExit(f"ML-KEM-{level} probe counter {row['counter']} "
+                             f"expected {expected}, observed {observed}")
+        changed = observed[0] != observed[2]
+        different += changed
+        if row["compact"] == "1":
+            compact += 1
+            compact_different += changed
+    counts = (len(selected), different, compact, compact_different)
+    if counts != PROBES[level]:
+        raise SystemExit(f"ML-KEM-{level} probe totals {counts}, expected {PROBES[level]}")
+    print(f"ML-KEM-{level} upstream x4 counts differ for {different} of {len(selected)} "
+          f"probes, including {compact_different} of {compact} compact probes")
+    return counts
+
+
+def run_level(args, tmp, level, rows):
     exe = tmp / f"replay{level}"
     src = tmp / "mlkem"
     library = args.library
@@ -156,7 +195,7 @@ def run_level(args, tmp, level):
     n = len(records) * len(POLICIES)
     print(f"ML-KEM-{level} passed {len(records)} cases x {len(POLICIES)} policies, "
           f"{4*n} checked matrix calls")
-    return n
+    return n, run_probes(exe, level, rows) if level in PROBES else (0, 0, 0, 0)
 
 
 def main():
@@ -177,10 +216,18 @@ def main():
     require_revision(args.btvg, BTVG)
     if not args.library.is_file():
         raise SystemExit(f"Missing sampler library {args.library}")
+    with (args.root / "vectors" / "transpose.csv").open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    if len(rows) != 66 or len({row["rho"] for row in rows}) != 66:
+        raise SystemExit("Expected 66 distinct transpose probes")
     with tempfile.TemporaryDirectory(prefix="lattice-native-") as tmp:
         target = Path(tmp).resolve()
         prepare_source(args.mlkem_native, target)
-        n = sum(run_level(args, target, level) for level in SETS)
+        runs = [run_level(args, target, level, rows) for level in SETS]
+    n = sum(count for count, _ in runs)
+    probes, different, compact, compact_different = map(sum, zip(*(p for _, p in runs)))
+    print(f"PASS {2*probes} additional matrix comparisons, upstream x4 asymmetry "
+          f"on {different} of {probes} probes and {compact_different} of {compact} compact probes")
     print(f"PASS {n} key generations, {n} encapsulations, "
           f"{n} valid and {n} implicit-rejection decapsulations")
 
