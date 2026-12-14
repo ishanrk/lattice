@@ -64,3 +64,30 @@ For each dimension, encode successive counters from zero into 32 little-endian b
 The CSV gives the dimension, two zero-based row-major positions, counter, seed in hex, compact membership, row-major counts in both orders and a tiled count common to both. The positions always refer to the original matrix. The Python checker independently derives all coefficients, depths and expected schedules. Both the portable and dispatched C builds must agree. The optional [mlkem-native test](../tests/native/README.md) additionally instruments the upstream generator.
 
 A library can use these seeds directly at its public matrix interface. Instrument four-way permutation calls around that operation alone. The result does not apply to adaptive packing, input caching, different partitions depending on orientation, speculative extra work, or elapsed time. Changing the cost under transpose is compatible with correct FIPS 203 output.
+
+## Use the compact inputs in another C project
+
+Copy [transpose.h](../vectors/transpose.h) alone. It depends only on `stdint.h`. The 27 records occupy 999 bytes on the tested host. Each record contains k, the two slow entry indices, the two expected row-major counts, and 32 bytes of rho. The [example consumer](../tests/test_probes.c) demonstrates the comparison.
+
+```c
+#include "transpose.h"
+
+/* Supply this function from the implementation being tested. */
+extern uint32_t count_x4(unsigned k, const uint8_t rho[32], unsigned transposed);
+
+unsigned count_differences(unsigned k)
+{
+    unsigned mismatches = 0;
+    for (unsigned i = 0; i < LAT_PROBE_COUNT; ++i) {
+        const lat_probe *p = &lat_probes[i];
+        if (p->k == k) {
+            uint32_t a = count_x4(k, p->rho, 0);
+            uint32_t at = count_x4(k, p->rho, 1);
+            mismatches += a != at;
+        }
+    }
+    return mismatches;
+}
+```
+
+Call this only for k equal to three or four. Failed expansions must abort the experiment. For contiguous batches expect one mismatch at k equal to three and ten at k equal to four. The two tile schedules give zero. Run `make probe-header` to regenerate the header in the build directory, compare it byte for byte and replay the C example.

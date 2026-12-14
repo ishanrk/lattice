@@ -103,3 +103,14 @@ minimum: build/minimum
 	./build/minimum
 
 probes: minimum
+
+build/test_probes: tests/test_probes.c vectors/transpose.h $(SOURCES) $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tests/test_probes.c $(SOURCES) $(LDFLAGS) -o $@
+
+.PHONY: probe-header
+probe-header: build/test_probes
+	$(PYTHON) scripts/export_probes.py > build/transpose.h
+	cmp vectors/transpose.h build/transpose.h
+	./build/test_probes
+
+probes: probe-header
