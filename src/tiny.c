@@ -2,8 +2,19 @@
 #include "lattice/tiny.h"
 #include "tiny_xof.h"
 
+/* On Thumb keep the loop-heavy fold out of the caller, and avoid
+ * nested frames above the permutation when finalizing a hash or
+ * refilling a tile. Other compilers may choose different frames. */
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__thumb__)
+#define TINY_INLINE inline __attribute__((always_inline))
+#define TINY_SEPARATE __attribute__((noinline))
+#else
+#define TINY_INLINE inline
+#define TINY_SEPARATE
+#endif
+
 #define Q UINT32_C(8380417)
-enum { N = 256, RATE_A = 168, RATE_H = 136, FIXED = 400 + 8 + 60 };
+enum { N = 256, RATE_A = 168, RATE_H = 136, FIXED = 400 };
 typedef struct {
     uint8_t k, l, bits, seed, tau, beta, omega;
 } params;
@@ -14,7 +25,10 @@ static const params p87 = {8, 7, 20, 64, 60, 120, 75};
 typedef struct {
     uint16_t tile, window;
 } plan;
-static const plan plans[] = {{64, 256}, {16, 16}, {256, 256}};
+/* The projection below emits two adjacent tiles per short window.
+ * Both the 64-byte mu and the 68-byte labeled challenge fit into
+ * recycled workspace. Each window encodes a whole number of bytes. */
+static const plan plans[] = {{64, 256}, {32, 64}, {256, 256}};
 static const uint32_t zeta[N] = {
 #include "tiny_roots.inc"
 };
@@ -52,7 +66,8 @@ static void store(uint8_t *a, uint32_t x)
     a[2] = (uint8_t)(x >> 16);
 }
 
-/* The last field ends exactly at the last of the three bytes. */
+/* Both response widths, 18 and 20 bits, fit in three bytes at every
+ * bit offset they reach. The final read stops at the last byte. */
 static unsigned field(const uint8_t *a, unsigned i, unsigned bits)
 {
     unsigned pos = i * bits;
@@ -67,7 +82,7 @@ static uint32_t factor(unsigned m, unsigned g)
     return (g & 1) ? Q - r : r;
 }
 
-static void fold(uint8_t *t, const uint8_t *z, unsigned bits, unsigned m, unsigned g)
+static TINY_SEPARATE void fold(uint8_t *t, const uint8_t *z, unsigned bits, unsigned m, unsigned g)
 {
     uint32_t r = m == N ? 0 : factor(m, g);
     uint32_t gamma = 1u << (bits - 1);
@@ -118,7 +133,7 @@ static void expand(uint64_t *s, const uint8_t *pk, unsigned row, unsigned col)
 
 /* FIPS 204 RejNTTPoly. A block contains exactly 56 complete draws.
  * Keep the same position across adjacent tiles, including rejections. */
-static uint32_t sample(uint64_t *s, unsigned *pos)
+static TINY_INLINE uint32_t sample(uint64_t *s, unsigned *pos)
 {
     for (;;) {
         if (*pos == RATE_A) {
@@ -136,7 +151,7 @@ static uint32_t sample(uint64_t *s, unsigned *pos)
 
 /* Compute one coefficient window of the complete A*z row.
  * Full windows accumulate in the spectral domain. Short windows project
- * each residue modulo X^m-r_g onto just the desired output block. */
+ * each residue modulo X^m-r_g onto two adjacent output blocks. */
 static void matvec(uint64_t *s, const params *p, const plan *mode,
                    const uint8_t *pk, const uint8_t *z, unsigned row,
                    unsigned offset, uint8_t *acc)
@@ -166,9 +181,12 @@ static void matvec(uint64_t *s, const params *p, const plan *mode,
                 uint32_t inv = factor(m, N / m - 1 - g), power = zeta[0];
                 for (unsigned j = 0; j < offset; j += m)
                     power = mul(power, inv);
+                uint32_t next = mul(power, inv);
                 for (unsigned j = 0; j < m; ++j) {
-                    uint8_t *a = acc + 3 * j;
-                    store(a, reduce(load(a) + mul(load(t + 3 * j), power)));
+                    uint8_t *a = acc + 3 * j, *b = a + 3 * m;
+                    uint32_t x = load(t + 3 * j);
+                    store(a, reduce(load(a) + mul(x, power)));
+                    store(b, reduce(load(b) + mul(x, next)));
                 }
             }
         }
@@ -258,7 +276,7 @@ static int valid_encoding(const params *p, const uint8_t *z, const uint8_t *h)
 }
 
 /* Reuse one 64-byte slice of the polynomial workspace for tr and mu. */
-static void start_hash(uint64_t *s, uint8_t *mu, const uint8_t *pk, size_t pklen,
+static TINY_INLINE void start_hash(uint64_t *s, uint8_t *mu, const uint8_t *pk, size_t pklen,
                        const uint8_t *ctx, size_t ctxlen,
                        const uint8_t *msg, size_t msglen)
 {
@@ -283,12 +301,13 @@ static void start_hash(uint64_t *s, uint8_t *mu, const uint8_t *pk, size_t pklen
     tiny_absorb(s, &pos, RATE_H, mu, 64);
 }
 
-int lat_tiny_verify(unsigned level, const uint8_t *pk, size_t pklen,
-                    const uint8_t *sig, size_t siglen,
-                    const uint8_t *msg, size_t msglen,
-                    const uint8_t *ctx, size_t ctxlen,
-                    void *workspace, size_t workspace_len, unsigned mode)
+int lat_tiny_check(const lat_tiny_request *req, void *workspace, size_t workspace_len)
 {
+    if (!req)
+        return -1;
+    unsigned level = req->level, mode = req->mode;
+    const uint8_t *pk = req->pk, *sig = req->sig, *msg = req->msg, *ctx = req->ctx;
+    size_t pklen = req->pklen, siglen = req->siglen, msglen = req->msglen, ctxlen = req->ctxlen;
     const params *p = level == 44 ? &p44 : level == 65 ? &p65 : level == 87 ? &p87 : NULL;
     size_t needed = lat_tiny_workspace(mode);
     if (!p || !pk || !sig || (!msg && msglen) || (!ctx && ctxlen) || ctxlen > 255 ||
@@ -302,14 +321,17 @@ int lat_tiny_verify(unsigned level, const uint8_t *pk, size_t pklen,
         return 0;
     const plan *schedule = &plans[mode];
     uint64_t *hash = workspace, *stream = hash + 25;
-    uint8_t *c = (uint8_t *)workspace + 400, *acc = c + 68;
+    uint8_t *acc = (uint8_t *)workspace + FIXED;
+    uint8_t *c = acc + 3 * schedule->window;
     start_hash(hash, acc, pk, pklen, ctx, ctxlen, msg, msglen);
-    challenge(stream, sig, p, c);
-    unsigned cursor = 0, pos = 64, pending = 0, nbits = 0;
+    unsigned cursor = 0, pos = 64;
     unsigned bits = level == 44 ? 6 : 4;
     for (unsigned r = 0; r < p->k; ++r) {
         for (unsigned offset = 0; offset < N; offset += schedule->window) {
             matvec(stream, p, schedule, pk, z, r, offset, acc);
+            /* Reuse the released transform scratch space to store c. */
+            challenge(stream, sig, p, c);
+            unsigned pending = 0, nbits = 0;
             for (unsigned j = 0; j < schedule->window; ++j) {
                 unsigned i = offset + j;
                 unsigned hint = cursor < h[p->omega + r] && h[cursor] == i;
@@ -331,4 +353,16 @@ int lat_tiny_verify(unsigned level, const uint8_t *pk, size_t pklen,
     for (unsigned j = 0; j < p->seed; ++j)
         diff |= sig[j] ^ tiny_byte(hash, j);
     return diff == 0;
+}
+
+int lat_tiny_verify(unsigned level, const uint8_t *pk, size_t pklen,
+                    const uint8_t *sig, size_t siglen,
+                    const uint8_t *msg, size_t msglen,
+                    const uint8_t *ctx, size_t ctxlen,
+                    void *workspace, size_t workspace_len, unsigned mode)
+{
+    const lat_tiny_request req = {
+        level, pk, pklen, sig, siglen, msg, msglen, ctx, ctxlen, mode
+    };
+    return lat_tiny_check(&req, workspace, workspace_len);
 }
