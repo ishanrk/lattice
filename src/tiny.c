@@ -1,5 +1,6 @@
 /* Public input ML-DSA verification with a choice of three memory budgets. */
 #include "lattice/tiny.h"
+#include "lattice/stream.h"
 #include "tiny_internal.h"
 
 typedef struct {
@@ -88,7 +89,7 @@ static void transform(uint8_t *t, unsigned m, unsigned base, unsigned inverse)
     }
 }
 
-static void expand(uint64_t *s, const uint8_t *pk, unsigned row, unsigned col)
+static TINY_INLINE void expand(uint64_t *s, const uint8_t *pk, unsigned row, unsigned col)
 {
     uint8_t suffix[2] = {(uint8_t)col, (uint8_t)row};
     unsigned pos = 0;
@@ -119,7 +120,7 @@ static TINY_INLINE uint32_t sample(uint64_t *s, unsigned *pos)
 /* Compute one coefficient window of the complete A*z row.
  * Full windows accumulate in the spectral domain. Short windows project
  * each residue modulo X^m-r_g onto two adjacent output blocks. */
-static void matvec(uint64_t *s, const params *p, const plan *mode,
+static TINY_INLINE void matvec(uint64_t *s, const params *p, const plan *mode,
                    const uint8_t *pk, const uint8_t *z, unsigned row,
                    unsigned offset, uint8_t *acc)
 {
@@ -191,7 +192,11 @@ static TINY_INLINE void start_hash(uint64_t *s, uint8_t *mu, const uint8_t *pk, 
     tiny_absorb(s, &pos, RATE_H, mu, 64);
 }
 
-int lat_tiny_check(const lat_tiny_request *req, void *workspace, size_t workspace_len)
+/* Specialize this body at each entry point. A streamed call has already
+ * computed mu and never rereads the message. */
+static TINY_INLINE int verify_body(
+    const lat_tiny_request *req, void *workspace, size_t workspace_len,
+    const uint64_t *representative)
 {
     if (!req)
         return -1;
@@ -213,7 +218,13 @@ int lat_tiny_check(const lat_tiny_request *req, void *workspace, size_t workspac
     uint64_t *hash = workspace, *stream = hash + 25;
     uint8_t *acc = (uint8_t *)workspace + FIXED;
     uint8_t *c = acc + 3 * schedule->window;
-    start_hash(hash, acc, pk, pklen, ctx, ctxlen, msg, msglen);
+    if (representative) {
+        tiny_init(hash);
+        for (unsigned i = 0; i < 8; ++i)
+            hash[i] = representative[i];
+    } else {
+        start_hash(hash, acc, pk, pklen, ctx, ctxlen, msg, msglen);
+    }
     unsigned cursor = 0, pos = 64;
     unsigned bits = level == 44 ? 6 : 4;
     for (unsigned r = 0; r < p->k; ++r) {
@@ -243,6 +254,26 @@ int lat_tiny_check(const lat_tiny_request *req, void *workspace, size_t workspac
     for (unsigned j = 0; j < p->seed; ++j)
         diff |= sig[j] ^ tiny_byte(hash, j);
     return diff == 0;
+}
+
+int lat_tiny_check(const lat_tiny_request *req, void *workspace, size_t workspace_len)
+{
+    return verify_body(req, workspace, workspace_len, NULL);
+}
+
+int lat_stream_final(lat_stream *s, const uint8_t *sig, size_t siglen,
+                     void *workspace, size_t workspace_len, unsigned mode)
+{
+    if (!s || !s->pk)
+        return -1;
+    const lat_tiny_request req = {
+        s->level, s->pk, s->pklen, sig, siglen, NULL, 0, NULL, 0, mode
+    };
+    s->pk = NULL;
+    if (s->position >= RATE_H)
+        return -1;
+    tiny_final(s->lanes, s->position, RATE_H);
+    return verify_body(&req, workspace, workspace_len, s->lanes);
 }
 
 int lat_tiny_verify(unsigned level, const uint8_t *pk, size_t pklen,

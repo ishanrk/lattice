@@ -160,3 +160,9 @@ fixed: build/liblattice.so
 	$(PYTHON) tests/test_fixed.py build/liblattice.so
 
 test: fixed
+
+.PHONY: stream
+stream: build/liblattice.so
+	$(PYTHON) tests/test_stream.py build/liblattice.so
+
+test: stream
