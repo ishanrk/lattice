@@ -131,3 +131,15 @@ arm:
 	$(M4_PYTHON) tests/arm/test_stack.py
 	$(M4_PYTHON) tests/arm/run.py --jobs $(M4_JOBS)
 	$(M4_PYTHON) tests/arm/stack.py build/arm/tiny.elf --max-stack 288 --json build/arm/stack.json
+
+build/test_tiny_math: tests/test_tiny_math.c src/tiny.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $< $(LDFLAGS) -o $@
+
+.PHONY: tiny-basis algebra
+tiny-basis: build/test_tiny_math
+	./build/test_tiny_math
+
+algebra: build/test_tiny_math
+	./build/test_tiny_math --full
+
+tiny: tiny-basis
