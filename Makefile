@@ -3,7 +3,7 @@ PYTHON ?= python3
 CFLAGS ?= -O3
 BASE := -std=c11 -Wall -Wextra -Wpedantic -Werror -Iinclude
 SOURCES := $(wildcard src/*.c)
-HEADERS := $(wildcard include/lattice/*.h src/*.h)
+HEADERS := $(wildcard include/lattice/*.h src/*.h src/*.inc)
 
 .PHONY: all test clean
 all: build/liblattice.so
@@ -107,3 +107,19 @@ probe-header: build/test_probes
 	$(PYTHON) scripts/export_probes.py > build/transpose.h
 	cmp vectors/transpose.h build/transpose.h
 	./build/test_probes
+
+.PHONY: tiny tiny-openssl
+tiny: build/liblattice.so
+	$(PYTHON) scripts/tiny_roots.py > build/tiny_roots.inc
+	cmp src/tiny_roots.inc build/tiny_roots.inc
+	$(PYTHON) tests/test_tiny.py
+
+build/tiny_openssl: tests/tiny_openssl.c src/tiny.c src/tiny_xof.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tests/tiny_openssl.c src/tiny.c src/tiny_xof.c $(LDFLAGS) -lcrypto -o $@
+
+tiny-openssl: build/tiny_openssl
+	./build/tiny_openssl --fixtures > build/tiny.txt
+	cmp tests/data/tiny.txt build/tiny.txt
+	./build/tiny_openssl
+
+test: tiny
