@@ -123,3 +123,11 @@ tiny-openssl: build/tiny_openssl
 	./build/tiny_openssl
 
 test: tiny
+
+M4_PYTHON ?= .venv-m4/bin/python
+M4_JOBS ?= 3
+.PHONY: arm
+arm:
+	$(M4_PYTHON) tests/arm/test_stack.py
+	$(M4_PYTHON) tests/arm/run.py --jobs $(M4_JOBS)
+	$(M4_PYTHON) tests/arm/stack.py build/arm/tiny.elf --max-stack 288 --json build/arm/stack.json
