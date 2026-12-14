@@ -46,8 +46,7 @@ provisioner to check and authenticate the entire precomputed image.
 
 ## Copy one header
 
-Run the generator once with Python 3.10 or later. The resulting header depends
-only on standard C headers.
+Use the [standalone header](../dist/lattice_verify.h) directly or regenerate it with Python 3.10 or later. The header depends only on standard C headers.
 
 ```sh
 mkdir -p build

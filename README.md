@@ -1,56 +1,81 @@
-# ML-DSA verification in 1 KiB of SRAM
+# Lattice
 
-A freestanding C11 verifier checks a **128 KiB image signed with ML-DSA-87** on an emulated Cortex-M4. Starting at the reset vector with exactly 1,024 writable bytes, it accepts the original image and rejects separate one-bit changes to the payload and signature. The key, signature, request and image stay in flash.
+A C11 library and command-line tool for verifying detached ML-DSA-44, 65 and 87 signatures. The verifier can read a message once from a pipe, read an image directly from flash or work with a public key expanded during provisioning. The C code needs no external cryptography library.
 
-![SRAM layout at peak stack depth. Two SHAKE states, the accumulator and a transform tile occupy 688 bytes. A 48-byte gap separates them from the 288-byte stack.](docs/memory.svg)
+## Run it
 
-The [firmware demo](examples/firmware/README.md) records the stack pointer at every instruction. An independent [analysis of the linked Thumb code](docs/stack.md#firmware-reset-image) bounds the stack from reset at the same 288 bytes. The result is specific to this build and excludes interrupts.
+```sh
+make demo
+```
 
-## Run the demo
+This builds the CLI and verifies the same signed 128 KiB image from a file and a pipe. A third run changes one bit and must fail verification. The command works offline with Make, a C11 compiler and Python 3.10 or later. It leaves the key, signature and image in `build/demo`.
 
-On Linux x86-64 with Python 3.12, Make and a C compiler, run the following from the repository root. The pinned packages supply the ARM compiler, emulator and disassembler.
+To verify your own message with a trusted public key and an empty context, choose the signer's level and run
+
+```sh
+make cli
+build/lattice-verify 65 public.pem message.sig message.bin
+cat message.bin | build/lattice-verify 65 public.pem message.sig -
+```
+
+The [CLI](docs/cli.md) supports PEM, DER and raw public keys, binary contexts and raw signatures. Exit status 0 means valid, 1 means invalid and 2 indicates an input or system error. The [pipe test](tests/cli_memory.py) verifies a signed 32 MiB message under a 16 MiB process address space limit.
+
+## Embed it
+
+Copy [lattice_verify.h](dist/lattice_verify.h) into an application. Compile the following two lines in exactly one C11 source file.
+
+```c
+#define LAT_VERIFY_IMPLEMENTATION
+#include "lattice_verify.h"
+```
+
+Include the header normally elsewhere, including in C++. The [CMake package](docs/package.md) exports `lattice::verify`. The C API returns **1** for a valid signature, **0** for an invalid signature and **−1** on an API error.
+
+| Application | Entry point | Caller workspace |
+| --- | --- | ---: |
+| Data already in memory | [lat_tiny_verify](include/lattice/tiny.h) | 688, 1,360 or 1,936 B |
+| Data arriving in chunks | [lat_stream_init, update and final](include/lattice/stream.h) | Same workspace at finalization, plus the stream state |
+| Permanent verification key in trusted flash | [lat_fixed_verify](include/lattice/fixed.h) | 272 B |
+
+Workspace sizes exclude stack and input storage. Inputs read more than once must remain immutable. The verifier implements pure ML-DSA on public data and uses variable time. It is experimental and has no production certification.
+
+## A signed image in 512 bytes of SRAM
+
+Two [Cortex-M4 programs](examples/firmware/README.md) verify the same 128 KiB image with ML-DSA-87. Both start at the reset vector. The emulator maps one writable page and keeps all inputs in flash. Each program accepts the original image and rejects separate one-bit changes to the image and signature.
+
+| Build | Read-only key | Writable page | Workspace | Stack from reset | Total used | Instructions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Fixed key](docs/fixed.md) | 59,944 B | 512 B | 272 B | 200 B | **472 B** | 131,100,738 |
+| [Ordinary key](docs/window.md) | 2,592 B | 1,024 B | 688 B | 288 B | **976 B** | 100,310,331 |
+
+The fixed build spends 57,352 more bytes of key storage and about 31% more instructions to save 504 bytes of RAM. Its [key checker](scripts/check_key.py) independently evaluates every compiled polynomial at every FIPS 204 root. Protect the entire checked image as trusted key material.
+
+The ordinary build reconstructs 64 consecutive coefficients from 32-point transforms and hashes them immediately. A [counting argument](docs/sweeps.md) establishes that four passes are optimal at 192 bytes of state between independent columns. The lower bound applies to that streaming model. It does not constrain every algorithm that can use the shared matrix seed.
+
+These are emulator instruction counts. The [static stack analysis](docs/stack.md) also accounts for the reset handler and the complete call chain in these binaries. Interrupts, other firmware, physical board timing and deployment policy are outside the measurement.
+
+## Checking the machine code
+
+The [Keccak checker](docs/thumb-keccak.md) symbolically executes the 177 Thumb instructions of the permutation in each linked firmware image. For each of 24 rounds it compares all 1,600 output bits with independent Boolean polynomials derived from FIPS 202. The proof covers every input to the permutation under the documented instruction semantics. The rest of the verifier has separate tests.
 
 ```sh
 python3 -m venv .venv-m4
 .venv-m4/bin/python -m pip install --only-binary=:all: -r tests/arm/requirements.txt
-make firmware
+make -j2 prove-arm
 ```
 
-The command builds the image, runs three fresh CPUs, checks the stack bound and tests five deliberately altered copies of the executable. Run `make arm` to exercise all three memory modes at all three ML-DSA levels.
+## Reproduction
 
-## Why four passes?
-
-A single polynomial of 256 coefficients stored in 32-bit words would fill the entire SRAM page. The [verifier](src/tiny.c) instead folds the packed response into 32-point transforms. Each pass recovers **64 consecutive coefficients**, applies the hints and feeds the high parts directly to SHAKE256. The matrix sampler restarts on each pass. The message is hashed once.
-
-* [Derivation of the projection](docs/window.md). Bit reversal groups consecutive matrix samples into factors of the polynomial ring. Two adjacent blocks can be recovered together from each group. The same 96 bytes hold the transform tile and later the sparse challenge.
-* [A lower bound on the number of passes](docs/sweeps.md). With 192 bytes of state between independent columns, four sweeps are necessary and sufficient for all three levels, even when only the rounded output is required. The result assumes arbitrary sampled columns and a write-only output. It places no general bound on verifiers that can exploit the common seed.
-
-## What another 672 bytes buys
-
-Going from minimal to compact eliminates three of the four passes. For ML-DSA-87 that reduces the instruction count by 74% on the [short test input](tests/arm/README.md). These counts come from the emulator and describe a different message from the 128 KiB demo.
-
-| Mode | Workspace | Peak stack | Total SRAM used | ML-DSA-87 instructions |
-| --- | ---: | ---: | ---: | ---: |
-| Minimal | 688 B | 288 B | **976 B** | 71,702,659 |
-| Compact | 1,360 B | 288 B | 1,648 B | 18,409,121 |
-| Fast | 1,936 B | 288 B | 2,224 B | 17,833,841 |
-
-The [x86-64 benchmark](docs/verification.md) measures the cost against the pq-crystals C reference. For ML-DSA-87 the median CPU times were 8.47 ms in minimal mode, 1.80 ms in compact mode and 0.275 ms for the reference. The [raw host timings](docs/verification.csv) and [ARM observations](tests/arm/observed.csv) include the other levels.
-
-## Check the implementation
-
-| Command | What it checks |
+| Command | Coverage |
 | --- | --- |
-| `make -j3 test` | Offline C and Python tests, including malformed signatures, SHAKE, the sampler suites and the rounding argument. Requires Python 3.10 or later. |
-| `make algebra` | Every pair of a response monomial and a spectral unit vector, with 50,331,648 reconstructed coefficients checked across the three modes. |
-| `make tiny-openssl` | Regenerates the signed fixtures and checks 207 decisions against OpenSSL 3.5 or later with ML-DSA support. |
+| `make -j3 test` | Offline verification, stream boundaries, key compilation, malformed signatures, sampler tests and header regeneration |
+| `make algebra` | All 65,536 monomial and spectral basis pairs across three schedules |
+| `make tiny-openssl cli-test` | OpenSSL 3.5 interoperability, CLI parsing and the Linux pipe memory test |
+| `make package-test` | Independent C11 and C++17 clients using the installed library, nested build and standalone header |
+| `make arm` | [All nine combinations](tests/arm/README.md) of ordinary-key memory modes and parameter sets, with valid and altered inputs |
 
-The [external vector tests](docs/tiny-tests.md) cover 45 applicable NIST ACVP cases and 631 Wycheproof cases in every mode.
+The [external vector tests](docs/tiny-tests.md) cover 45 applicable NIST ACVP and 631 Wycheproof cases. The [host benchmark](docs/verification.md) records 3,000 timed verifications against a pinned C reference and separates read-only key storage from working memory.
 
-The [C API](include/lattice/tiny.h) implements pure ML-DSA verification for public inputs. It uses variable time and needs immutable inputs during verification. This is an experimental implementation. The demo uses public test keys and has no boot policy or rollback handling. Physical board timings and production validation remain open.
+## Samplers and hashing
 
-## Other sampler and hash experiments
-
-* [Four-way ML-KEM matrix sampling](docs/matrix.md) includes a minimal suite of 24 public inputs for testing transpose invariance across 2,627,625 fixed ML-KEM-1024 layouts, with a replay against mlkem-native.
-* [Keccak round equivalence](docs/keccak.md) checks the 1,600 output polynomials and exercises compiled scalar and AVX2 code on the quadratic basis.
-* [SampleInBall](docs/ball.md) uses two bit planes to store a signed challenge in 64 bytes. [Exact sampler tails](docs/probabilities.md) compute SHAKE consumption with integer arithmetic.
+The [four-way ML-KEM sampler](docs/matrix.md) includes an optimal suite of 24 two-refill probes for 2,627,625 fixed ML-KEM-1024 layouts. See also [scalar and AVX2 Keccak](docs/keccak.md), [a 64-byte SampleInBall representation](docs/ball.md) and [exact SHAKE consumption distributions](docs/probabilities.md).

@@ -6,7 +6,7 @@ SOURCES := $(wildcard src/*.c)
 HEADERS := $(wildcard include/lattice/*.h src/*.h src/*.inc)
 
 .PHONY: all test clean
-all: build/liblattice.so
+all: build/liblattice.so cli
 
 build:
 	mkdir -p $@
@@ -17,7 +17,7 @@ build/liblattice.so: $(SOURCES) $(HEADERS) Makefile | build
 build/portable.so: $(SOURCES) $(HEADERS) Makefile | build
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -DLAT_SHAKE4_FORCE_PORTABLE -DLAT_NO_SIMD_FILTER -fPIC -shared $(SOURCES) $(LDFLAGS) -o $@
 
-test: build/liblattice.so build/portable.so test-matrix prove probes
+test: build/liblattice.so build/portable.so test-matrix prove probes tiny fixed stream demo check-header
 	$(PYTHON) tests/test_geometry.py
 	CC="$(CC)" $(PYTHON) tests/test_tiny_xof.py
 	$(PYTHON) -m unittest discover -s tests -p test_tails.py
@@ -109,7 +109,7 @@ probe-header: build/test_probes
 	./build/test_probes
 
 .PHONY: tiny tiny-openssl
-tiny: build/liblattice.so
+tiny: build/liblattice.so tiny-basis
 	$(PYTHON) scripts/tiny_roots.py > build/tiny_roots.inc
 	cmp src/tiny_roots.inc build/tiny_roots.inc
 	$(PYTHON) tests/test_tiny.py
@@ -123,8 +123,6 @@ tiny-openssl: build/tiny_openssl
 	./build/tiny_openssl --firmware > build/firmware.txt
 	cmp examples/firmware/fixture.txt build/firmware.txt
 	./build/tiny_openssl
-
-test: tiny
 
 M4_PYTHON ?= .venv-m4/bin/python
 M4_JOBS ?= 3
@@ -146,8 +144,6 @@ algebra: build/test_tiny_math
 	$(PYTHON) scripts/sweep_bound.py
 	./build/test_tiny_math --full
 
-tiny: tiny-basis
-
 .PHONY: firmware
 firmware:
 	$(M4_PYTHON) examples/firmware/demo.py
@@ -159,13 +155,9 @@ fixed: build/liblattice.so
 	$(PYTHON) tests/test_check_key.py
 	$(PYTHON) tests/test_fixed.py build/liblattice.so
 
-test: fixed
-
 .PHONY: stream
 stream: build/liblattice.so
 	$(PYTHON) tests/test_stream.py build/liblattice.so
-
-test: stream
 
 build/lattice-verify: tools/verify.c src/tiny.c src/tiny_xof.c src/stream.c $(HEADERS) | build
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tools/verify.c src/tiny.c src/tiny_xof.c src/stream.c $(LDFLAGS) -o $@
@@ -195,3 +187,10 @@ prove-arm: firmware firmware-fixed
 	$(M4_PYTHON) tests/arm/test_permutation.py --fixed build/fixed/demo.elf
 	$(M4_PYTHON) tests/arm/test_registers.py build/firmware/demo.elf
 	$(M4_PYTHON) tests/arm/test_registers.py --fixed build/fixed/demo.elf
+
+.PHONY: demo check-header
+demo: cli
+	$(PYTHON) examples/verify_image.py
+
+check-header: header
+	cmp dist/lattice_verify.h build/lattice_verify.h

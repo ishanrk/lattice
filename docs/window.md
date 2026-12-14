@@ -9,6 +9,8 @@ The public key contains a seed for $\widehat A$ and packed $t_1$. The signature 
 
 The minimal schedule in [tiny.c](../src/tiny.c) reconstructs 64 consecutive coefficients from 32-point transforms. It rereads the immutable key and signature, hashes the message once and never writes a temporary polynomial to flash. Its largest live field arrays have 64 and 32 entries.
 
+![Memory map of the ordinary key mode with a 688-byte workspace and 288-byte stack](memory.svg)
+
 ## A contiguous frequency tile is a small quotient ring
 
 Let $n=256$, $q=8380417$, and $\zeta=1753$ of order $512$ modulo $q$. Write $\mathrm{rev}_s$ for reversal of $s$ bits. At spectral index $j$, the evaluation point in the [FIPS 204](https://doi.org/10.6028/NIST.FIPS.204) ordering is
