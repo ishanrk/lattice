@@ -1,79 +1,56 @@
-# Lattice sampling
+# ML-DSA verification in 1 KiB of SRAM
 
-**Can transposing an ML-KEM matrix change the number of four-way Keccak calls?** For ML-KEM-1024, 24 public inputs settle that question for every fixed four-way layout, even when rejection sampling can run arbitrarily long.
+A freestanding C11 verifier checks a **128 KiB image signed with ML-DSA-87** on an emulated Cortex-M4. Starting at the reset vector with exactly 1,024 writable bytes, it accepts the original image and rejects separate one-bit changes to the payload and signature. The key, signature, request and image stay in flash.
 
-A matrix entry normally takes three SHAKE128 blocks. If exactly two entries need a fourth block, they cost one extra call when batched together and two when batched separately. The example below comes from [counter 1091](vectors/transpose.csv). Transposing the matrix separates the entries that need a refill.
+![SRAM layout at peak stack depth. Two SHAKE states, the accumulator and a transform tile occupy 688 bytes. A 48-byte gap separates them from the 288-byte stack.](docs/memory.svg)
 
-![Counter 1091. Row batches take 13 four-way calls for A and 14 for its transpose. Two by two tiles take 14 in either order.](docs/layout.svg)
+The [firmware demo](examples/firmware/README.md) records the stack pointer at every instruction. An independent [analysis of the linked Thumb code](docs/stack.md#firmware-reset-image) bounds the stack from reset at the same 288 bytes. The result is specific to this build and excludes interrupts.
 
-## Try your own layout
+## Run the demo
 
-Give each batch a letter and each row a string. These commands need only Python 3.10 or later.
+On Linux x86-64 with Python 3.12, Make and a C compiler, run the following from the repository root. The pinned packages supply the ARM compiler, emulator and disassembler.
 
 ```sh
-python3 scripts/layout.py AAAA BBBB CCCC DDDD
-python3 scripts/layout.py AABB AABB CCDD CCDD
+python3 -m venv .venv-m4
+.venv-m4/bin/python -m pip install --only-binary=:all: -r tests/arm/requirements.txt
+make firmware
 ```
 
-The first command returns a public matrix seed and the two call counts. The second verifies that transposing the matrix permutes whole batches. This condition is necessary and sufficient for equal counts at every depth.
+The command builds the image, runs three fresh CPUs, checks the stack bound and tests five deliberately altered copies of the executable. Run `make arm` to exercise all three memory modes at all three ML-DSA levels.
 
-## The smallest complete test sets
+## Why four passes?
 
-Assume a fixed partition of the output into four-way groups. Each group runs until its last stream finishes. Observe one bit per test, whether the counts differ between orientations. With exactly two fourth-block requests and all other entries finishing in three blocks, the following sizes are optimal.
+A single polynomial of 256 coefficients stored in 32-bit words would fill the entire SRAM page. The [verifier](src/tiny.c) instead folds the packed response into 32-point transforms. Each pass recovers **64 consecutive coefficients**, applies the hints and feeds the high parts directly to SHAKE256. The matrix sampler restarts on each pass. The message is hashed once.
 
-| Parameter set | Layouts checked | Invariant layouts | Minimum tests | Tests with redundancy |
+* [Derivation of the projection](docs/window.md). Bit reversal groups consecutive matrix samples into factors of the polynomial ring. Two adjacent blocks can be recovered together from each group. The same 96 bytes hold the transform tile and later the sparse challenge.
+* [A lower bound on the number of passes](docs/sweeps.md). With 192 bytes of state between independent columns, four sweeps are necessary and sufficient for all three levels, even when only the rounded output is required. The result assumes arbitrary sampled columns and a write-only output. It places no general bound on verifiers that can exploit the common seed.
+
+## What another 672 bytes buys
+
+Going from minimal to compact eliminates three of the four passes. For ML-DSA-87 that reduces the instruction count by 74% on the [short test input](tests/arm/README.md). These counts come from the emulator and describe a different message from the 128 KiB demo.
+
+| Mode | Workspace | Peak stack | Total SRAM used | ML-DSA-87 instructions |
 | --- | ---: | ---: | ---: | ---: |
-| ML-KEM-768 | 35 | 3 | **3** | 12 |
-| ML-KEM-1024 | 2,627,625 | 1,125 | **24** | 54 |
+| Minimal | 688 B | 288 B | **976 B** | 71,702,659 |
+| Compact | 1,360 B | 288 B | 1,648 B | 18,409,121 |
+| Fast | 1,936 B | 288 B | 2,224 B | 17,833,841 |
 
-ML-KEM-768 keeps the last entry scalar. ML-KEM-512 has only one group. The [proof of minimality](docs/minimum.md) reduces the lower bound to a hitting set problem. Two independent C enumerations verify the upper bound. The larger sets tolerate any five missing observations per parameter set.
+The [x86-64 benchmark](docs/verification.md) measures the cost against the pq-crystals C reference. For ML-DSA-87 the median CPU times were 8.47 ms in minimal mode, 1.80 ms in compact mode and 0.275 ms for the reference. The [raw host timings](docs/verification.csv) and [ARM observations](tests/arm/observed.csv) include the other levels.
 
-* **Use the vectors** with the [standalone C header](vectors/transpose.h) or [complete CSV](vectors/transpose.csv). The compact records occupy 999 bytes on the tested host. [Integration example](docs/probes.md#use-the-compact-inputs-in-another-c-project).
-* **Reproduce the result** with `make probes`. It checks every layout, replays the public inputs, and runs the lower-bound search. [Definitions and assumptions](docs/probes.md).
-* **Check a real implementation** with the [mlkem-native adapter](tests/native/README.md). Upstream v2.1.0 used unequal counts on 11 of the 27 compact examples. The tiled sampler gave identical coefficients to upstream and equal counts on every example. Different counts are compatible with correct output.
+## Check the implementation
 
-## Sampling and hashing
-
-The C11 library implements streaming SHAKE128 and SHAKE256, four-way AVX2 Keccak, runtime selection of an AVX-512 VBMI2 rejection filter, and portable C fallbacks. It has no external cryptographic dependency.
-
-| Component | What to inspect |
+| Command | What it checks |
 | --- | --- |
-| [ML-KEM matrix expansion](include/lattice/matrix.h) | Scalar, row-major, tiled and packed schedules. The packed schedule resumes up to four unfinished SHAKE states together and finishes remaining streams individually. |
-| [Keccak round equivalence](docs/keccak.md) | A symbolic check of all 1,600 Boolean output polynomials against FIPS 202. A second check executes the compiled scalar and AVX2 rounds on all inputs of weight at most two, including every pair across streams. |
-| [ML-DSA challenge sampling](docs/ball.md) | SampleInBall shuffles two bit planes directly, producing a 64-byte signed polynomial. The library also computes its exact negacyclic product with a signed 16-bit polynomial. |
-| [Exact sampler tails](docs/probabilities.md) | An integer recurrence computes byte budgets and SHAKE block distributions for SampleNTT, SampleInBall, RejNTTPoly and RejBoundedPoly. |
+| `make -j3 test` | Offline C and Python tests, including malformed signatures, SHAKE, the sampler suites and the rounding argument. Requires Python 3.10 or later. |
+| `make algebra` | Every pair of a response monomial and a spectral unit vector, with 50,331,648 reconstructed coefficients checked across the three modes. |
+| `make tiny-openssl` | Regenerates the signed fixtures and checks 207 decisions against OpenSSL 3.5 or later with ML-DSA support. |
 
-## Why measure the grouping?
+The [external vector tests](docs/tiny-tests.md) cover 45 applicable NIST ACVP cases and 631 Wycheproof cases in every mode. The [comparison with the May 17 ML-DSA-44 verifier](tests/legacy/README.md) checks the entire 832-byte input to the final hash. All 18 comparisons matched, including five changed inputs per mode.
 
-[Sébastien Riou's BTVG-MLKEM](https://github.com/sebastien-riou/BTVG-MLKEM) records the work of each matrix entry and explains why four-way implementations can assign different costs to equal block totals. The experiments here use the [mlkem-native version benchmarked by PQShield in December 2026](https://pqshield.github.io/nist-sigs-zoo/schemes/ml-kem/).
+The [C API](include/lattice/tiny.h) implements pure ML-DSA verification for public inputs. It uses variable time and needs immutable inputs during verification. This is an experimental implementation. The demo uses public test keys and has no boot policy or rollback handling. Physical board timings and production validation remain open.
 
-One [published ML-KEM-1024 matrix](docs/corpus.md) needs 54 useful blocks in either orientation. Its six refills touch four rows and three columns.
+## Other sampler and hash experiments
 
-| Schedule | Matrix | Transpose |
-| --- | --- | --- |
-| Row-major | 16 four-way calls | 15 four-way calls |
-| Tiled | 16 four-way calls | 16 four-way calls |
-| Packed | 13 four-way and 2 scalar | 13 four-way and 2 scalar |
-
-The [distribution calculation](docs/geometry.md) puts a first-refill difference at about one in 319 fresh ML-KEM-1024 matrices under an ideal independent-stream model. On the published matrix above, packing reduced median paired CPU time by 13.5% and 10.2% in two runs on one Xeon host. Ordinary inputs showed no consistent packing benefit. The [measurements and raw data](docs/performance.md) compare matrix expansion policies within this library.
-
-## Build and test
-
-Use a C11 compiler, GNU Make and Python 3.10 or later on Linux. The default suite runs offline with the Python standard library.
-
-```sh
-make -j2 test
-make sanitize
-make bench
-```
-
-Run `make prove` for the Keccak checks alone or `python3 scripts/tails.py --matrices` for the sampler distributions. The tests also cover all 16,777,216 three-byte decoder inputs, all 65,536 first-refill patterns at dimension four and synthetic streams up to 18 blocks deep.
-
-If LeakSanitizer cannot run under a debugger, use `ASAN_OPTIONS=detect_leaks=0 make sanitize` to retain the address and undefined behavior checks.
-
-Optional replays use separate pinned checkouts.
-
-* [ML-KEM](tests/native/README.md) with `make corpus` and `make native` checks 91 published cases. Use `BACKEND=avx2` or `BACKEND=avx512` on supported hosts.
-* [ML-DSA](docs/ball-replay.md) with `make dsa` checks 225 final accepted challenges using OpenSSL 3.5.
-
-This is experimental code for public inputs. The fixed-layout theorem excludes adaptive scheduling and wall time. The Keccak argument covers a single round under the documented assumptions. No production security or standards certification is claimed.
+* [Four-way ML-KEM matrix sampling](docs/matrix.md) includes a minimal suite of 24 public inputs for testing transpose invariance across 2,627,625 fixed ML-KEM-1024 layouts, with a replay against mlkem-native.
+* [Keccak round equivalence](docs/keccak.md) checks the 1,600 output polynomials and exercises compiled scalar and AVX2 code on the quadratic basis.
+* [SampleInBall](docs/ball.md) uses two bit planes to store a signed challenge in 64 bytes. [Exact sampler tails](docs/probabilities.md) compute SHAKE consumption with integer arithmetic.
