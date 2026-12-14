@@ -19,6 +19,7 @@ build/portable.so: $(SOURCES) $(HEADERS) Makefile | build
 
 test: build/liblattice.so build/portable.so
 	$(PYTHON) tests/test_geometry.py
+	$(PYTHON) tests/test_corpus.py --lib build/liblattice.so
 	$(PYTHON) tests/test_shake.py build/liblattice.so
 	$(PYTHON) tests/test_shake.py build/portable.so
 
@@ -41,3 +42,14 @@ test-matrix: build/test_filter build/test_filter_portable build/test_queue
 	./build/test_queue
 
 test: test-matrix
+
+BTVG ?= ../btvg
+NATIVE ?= ../mlkem-native
+BACKEND ?= portable
+.PHONY: corpus native
+corpus: build/liblattice.so build/portable.so
+	$(PYTHON) scripts/check_corpus.py --repo "$(BTVG)" --lib build/liblattice.so --csv build/corpus.csv
+	$(PYTHON) scripts/check_corpus.py --repo "$(BTVG)" --lib build/portable.so
+
+native: build/liblattice.so
+	$(PYTHON) tests/native/run.py --mlkem-native "$(NATIVE)" --btvg "$(BTVG)" --backend "$(BACKEND)"
