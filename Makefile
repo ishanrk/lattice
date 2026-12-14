@@ -19,6 +19,7 @@ build/portable.so: $(SOURCES) $(HEADERS) Makefile | build
 
 test: build/liblattice.so build/portable.so
 	$(PYTHON) tests/test_geometry.py
+	$(PYTHON) -m unittest discover -s tests -p test_tails.py
 	$(PYTHON) tests/test_corpus.py --lib build/liblattice.so
 	$(PYTHON) tests/test_shake.py build/liblattice.so
 	$(PYTHON) tests/test_shake.py build/portable.so
