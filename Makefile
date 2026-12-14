@@ -153,3 +153,10 @@ firmware:
 	$(M4_PYTHON) examples/firmware/demo.py
 	$(M4_PYTHON) tests/arm/stack.py --firmware build/firmware/demo.elf --max-stack 288 --json build/firmware/stack.json
 	$(M4_PYTHON) tests/arm/test_firmware_stack.py build/firmware/demo.elf
+
+.PHONY: fixed
+fixed: build/liblattice.so
+	$(PYTHON) tests/test_check_key.py
+	$(PYTHON) tests/test_fixed.py build/liblattice.so
+
+test: fixed
