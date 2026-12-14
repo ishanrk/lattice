@@ -71,3 +71,11 @@ test: prove
 .PHONY: bench
 bench: | build
 	CC="$(CC)" $(PYTHON) bench/run.py --csv build/bench.csv
+
+SAN_FLAGS := -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie
+.PHONY: sanitize
+sanitize: | build
+	$(CC) $(CPPFLAGS) $(BASE) $(SAN_FLAGS) tests/test_safety.c $(SOURCES) $(LDFLAGS) -o build/check_safety
+	./build/check_safety
+	$(CC) $(CPPFLAGS) $(BASE) $(SAN_FLAGS) -DLAT_SHAKE4_FORCE_PORTABLE -DLAT_NO_SIMD_FILTER tests/test_safety.c $(SOURCES) $(LDFLAGS) -o build/check_safety_c
+	./build/check_safety_c
