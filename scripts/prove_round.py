@@ -105,11 +105,15 @@ def symbolic_body(source):
     return body.replace("uint64_t rc)", "lat_lane rc)")
 
 
-def compile_run(path, cc, file, *args):
+def compile_c(path, cc, file):
     executable = path / "check"
     subprocess.run([*cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-pedantic",
                     "-I", str(path), str(file), "-o", str(executable)], check=True)
-    return subprocess.check_output([str(executable), *args], text=True)
+    return str(executable)
+
+
+def compile_run(path, cc, file, *args):
+    return subprocess.check_output([compile_c(path, cc, file), *args], text=True)
 
 
 def trace(path, cc, source):
@@ -169,6 +173,23 @@ def spec_slice(z, offsets):
             yield {term for term, count in counts.items() if count % 2}
 
 
+def cross_control(path, cc, file, coefficients, source):
+    """Inject a product that is invisible on every single-stream input."""
+    anchor = "dst[0] = K_XOR(dst[0], K_CONST(rc));"
+    require(source.count(anchor) == 1, "update the AVX2 negative control")
+    mutation = """
+    lat_lane partner = _mm256_permute4x64_epi64(src[0], 0xb1);
+    dst[0] = _mm256_xor_si256(dst[0], _mm256_and_si256(src[0], partner));
+    """
+    (path / "round.h").write_text(source.replace(anchor, anchor + mutation))
+    exe = compile_c(path, [*cc, "-DCHECK_AVX2"], file)
+    result = subprocess.run([exe, str(coefficients)], capture_output=True, text=True)
+    require(result.returncode == 1 and
+            "mismatch at (0,0) (0,1), stream 0 lane 0" in result.stderr,
+            "unexpected result for the AVX2 cross-stream mutation")
+    print("PASS   AVX2 cross-stream product rejected at bit 0 in streams 0 and 1")
+
+
 def check_basis(path, cc, source):
     """Use the independent specification directly, bypassing the tracer."""
     offsets = rotations()
@@ -190,9 +211,18 @@ def check_basis(path, cc, source):
     (path / "round.h").write_text(source)
     file = path / "basis.c"
     file.write_bytes((HERE / "keccak_basis.c").read_bytes())
-    count = int(compile_run(path, cc, file, str(coefficients)))
-    require(count == 1 + 1664 + 1664 * 1663 // 2, "incomplete C basis check")
-    return count
+    for backend, flags, variables in (("scalar", [], 1664),
+                                      ("AVX2", ["-DCHECK_AVX2"], 6464)):
+        result = compile_run(path, [*cc, *flags], file, str(coefficients)).strip()
+        if result == "SKIP" and backend == "AVX2":
+            print("SKIP   AVX2 C basis check unavailable for this build or CPU")
+            continue
+        count = int(result)
+        require(count == 1 + variables * (variables + 1) // 2,
+                f"incomplete {backend} basis check")
+        print(f"PASS   {count} {backend} C evaluations on all inputs of weight 0, 1 or 2")
+        if backend == "AVX2":
+            cross_control(path, cc, file, coefficients, source)
 
 
 def compare(nodes, outputs):
@@ -271,8 +301,7 @@ def main():
                 f"ANF mismatch (lane, bit, witness mask) {difference}")
         print("PASS   1600 output ANFs agree for 1600 state bits and 64 iota bits")
         print("PASS   24 LFSR constants and paired-round driver")
-        count = check_basis(path, cc, source)
-        print(f"PASS   {count} scalar C evaluations on all inputs of weight 0, 1 or 2")
+        check_basis(path, cc, source)
         require(source.count("R(6, 44)") == 1, "update the negative control")
         altered = source.replace("R(6, 44)", "R(6, 45)")
         _, difference = compare(*trace(path, cc, altered))

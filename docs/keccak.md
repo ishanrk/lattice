@@ -13,8 +13,10 @@ The checker compares all 1,600 output bits of the shared round in
 [`src/keccak_round.h`](../src/keccak_round.h) with the coordinate definitions
 in [FIPS 202, sections 3.2 through 3.4](https://doi.org/10.6028/NIST.FIPS.202).
 It treats all 1,600 input bits and all 64 round constant bits as independent
-Boolean variables. It also checks the constant schedule and replays a
-deliberately introduced mistake. It prints the digest of the header it read.
+Boolean variables. A separate check exercises the compiled AVX2 round with
+four independent states and one shared round constant. The script also
+checks the round schedule, runs negative controls and prints the digest
+of the header it read.
 
 ## Independent construction of the expected result
 
@@ -66,12 +68,17 @@ algebraic normal form on Boolean inputs. Comparing the coefficient sets
 therefore establishes equality on every input for the traced expressions
 under the stated primitive semantics.
 
-## A separate check of the compiled scalar round
+## Separate checks of the compiled rounds
 
 [The direct C check](../scripts/keccak_basis.c) includes an uninstrumented
-copy of the header. It calls the scalar round on every input of Hamming
-weight zero, one or two. This gives 1,385,281 evaluations across the 1,664
-variables, including the iota word.
+copy of the header. It calls each enabled round on every input of Hamming
+weight zero, one or two. The AVX2 executable checks CPU support before
+entering the vector code. An unsupported build or processor reports a skip.
+
+| Round | State bits | Shared iota bits | Evaluations | Bits checked per evaluation |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar | 1,600 | 64 | 1,385,281 | 1,600 |
+| AVX2 | 6,400 | 64 | 20,894,881 | 6,400 |
 
 The first three steps are linear. Chi multiplies two linear forms once,
 and iota is linear in the round word. Consequently a single round has
@@ -86,13 +93,18 @@ two and `e_i` denoting a unit input.
 | Pair i, j | `f(e_i + e_j) + f(e_i) + f(e_j) + f(0)` |
 
 The checker generates expected coefficients directly from the coordinate
-specification. The executable compares all 25 output words for each input,
-holding only one row of pair coefficients in memory at a time. This checks
-the compiled ordinary scalar path independently of the tracer. Its coverage
-argument relies on the degree bound for a single round. Repeated rounds
-increase algebraic degree.
+specification and holds one row of pair coefficients in memory at a time.
+For each output stream it retains the input bits belonging to that stream
+and any iota bits. Two state bits in one stream contribute their linear
+terms and the corresponding pair coefficient. Two state bits in different
+streams contribute only their own linear terms in their respective streams.
+There are 15,360,000 such cross-stream pairs, including equal bit positions
+in different streams. The executable checks all four outputs for each pair.
 
-## Negative control
+This coverage argument relies on the degree bound for a single round.
+Repeated rounds increase algebraic degree.
+
+## Negative controls
 
 The script changes the rotation of source lane 6 from 44 to 45 in a
 temporary copy. From the differing coefficient sets it chooses a monomial
@@ -105,14 +117,22 @@ For the current header, set global input bits 19 and 85 with all other
 state and iota bits zero. This sets bit 19 of lane 0 and bit 21 of lane 1.
 The low bit of output lane 0 is 1 in the original and 0 in the mutant.
 
+On AVX2 hosts a second temporary mutation adds a bitwise product of each
+stream's first input word with the first input word of its paired neighbor
+to the first output word. This change vanishes whenever only one stream
+has nonzero input. The script requires the compiled check to reject it
+at bit 0 of streams 0 and 1.
+
 ## Scope and assumptions
 
 The argument assumes the coordinate transcription, Boolean evaluator,
 tracer, compiler and execution environment behave as described. It models
 the shared round as a data-independent sequence of the declared lane
-operations. AVX2 uses this sequence independently on four streams. The
-symbolic check assumes the intrinsic semantics and lane independence. The
-direct basis check executes only the scalar round.
+operations. The symbolic check models one stream. The compiled checks
+exercise the actual lane layout and compare against independent streams.
+Extending the finite checks to arbitrary inputs assumes the compiled
+rounds preserve the structural degree bound. A defect that adds only a
+cubic term could pass every weight-two test.
 
 The checker does not verify machine instructions, memory safety, behavior
 under every compiler, constant-time execution, secure erasure, physical
