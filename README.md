@@ -1,7 +1,16 @@
 # Lattice sampling
 
-Research code for SHAKE and the rejection samplers in FIPS 203 and FIPS 204.
+A four-lane SHAKE128 sampler can spend different amounts of work on a
+public ML-KEM matrix and its transpose. For ML-KEM-1024, this happens
+for about one fresh matrix in 319 under the independent XOF model.
 
-A four-lane ML-KEM implementation can pay different costs for the same
-matrix and its transpose. The question is how to make those costs agree
-while preserving the exact byte stream for each polynomial.
+[The batching argument](docs/geometry.md) gives a necessary and sufficient
+condition for transpose invariance, the joint row and column distribution,
+and a locality bound for two-by-two tiles.
+
+Run the exact calculation and the independent enumeration with Python 3.10 or later.
+
+```sh
+python3 scripts/geometry.py
+python3 tests/test_geometry.py
+```
