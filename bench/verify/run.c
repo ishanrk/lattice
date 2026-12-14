@@ -8,13 +8,22 @@
 #include <time.h>
 #include <unistd.h>
 #include "lattice/tiny.h"
+#include "lattice/fixed.h"
 #include "sign.h"
 #include "cases.h"
 
-enum { VARIANTS = 4, STACK = 256 * 1024, GUARD = 16 };
-static const char *const names[] = {"reference", "compact", "minimal", "fast"};
+enum {
+    FIXED_KEY = 4, VARIANTS, STACK = 256 * 1024, GUARD = 16,
+    IMAGE_BYTES = LEVEL == 44 ? LAT_FIXED_44_KEY_BYTES :
+                  LEVEL == 65 ? LAT_FIXED_65_KEY_BYTES : LAT_FIXED_87_KEY_BYTES
+};
+static const char *const names[] = {"reference", "compact", "minimal", "fast", "fixed"};
+struct specimen {
+    const struct fixture *record;
+    const uint8_t *image;
+};
 struct call {
-    const struct fixture *input;
+    const struct specimen *input;
     unsigned variant;
     uint8_t *workspace;
     size_t len;
@@ -31,12 +40,29 @@ static void require(int pass, const char *why)
     }
 }
 
-/* Include the adapter and outgoing call arguments in each watermark. */
+/* Keep the request local to the fixed-key path, so its stack footprint
+ * cannot inflate the other measurements. Include all outgoing arguments. */
+__attribute__((noinline))
+static int verify_fixed(void *arg)
+{
+    const struct call *c = arg;
+    const struct fixture *f = c->input->record;
+    static const uint8_t empty[] = {0};
+    const lat_fixed_request req = {
+        .key = c->input->image, .keylen = IMAGE_BYTES,
+        .sig = f->sig, .siglen = sizeof(f->sig),
+        .msg = f->msg, .msglen = sizeof(f->msg),
+        .ctx = empty, .ctxlen = 0
+    };
+    return lat_fixed_verify(&req, c->workspace, c->len);
+}
+
 __attribute__((noinline))
 static int verify(void *arg)
 {
     const struct call *c = arg;
-    const struct fixture *f = c->input;
+    const struct fixture *f = c->input->record;
+    if (c->variant == FIXED_KEY) return verify_fixed(arg);
     static const uint8_t empty[] = {0};
     if (!c->variant)
         return crypto_sign_verify(f->sig, sizeof(f->sig), f->msg, sizeof(f->msg),
@@ -88,10 +114,25 @@ static void shuffle(unsigned *order, unsigned n)
 int main(int argc, char **argv)
 {
     const unsigned rounds = argc == 2 ? (unsigned)strtoul(argv[1], NULL, 10) : 0;
-    require(rounds && !(rounds % VARIANTS), "expected a positive multiple of 4 rounds");
-    struct fixture inputs[FIXTURES];
-    require(fread(inputs, sizeof(inputs), 1, stdin) == 1 && fgetc(stdin) == EOF &&
+    require(rounds && !(rounds % VARIANTS), "expected a positive multiple of 5 rounds");
+    /* One read-only mapping for the public records followed by their images. */
+    const size_t bytes = FIXTURES * (sizeof(struct fixture) + IMAGE_BYTES);
+    uint8_t *data = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(data != MAP_FAILED, "input mapping failed");
+    require(fread(data, bytes, 1, stdin) == 1 && fgetc(stdin) == EOF &&
             !ferror(stdin), "bad fixture file");
+    require(!mprotect(data, bytes, PROT_READ), "cannot protect fixture mapping");
+    struct specimen inputs[FIXTURES];
+    for (unsigned i = 0; i < FIXTURES; ++i) {
+        inputs[i].record = (const struct fixture *)(data + i * sizeof(struct fixture));
+        inputs[i].image = data + FIXTURES * sizeof(struct fixture) + i * IMAGE_BYTES;
+        require(!memcmp(inputs[i].record->pk, inputs[i].image + 8, CRYPTO_PUBLICKEYBYTES),
+                "key image does not match public key");
+    }
+    struct fixture altered = *inputs[0].record;
+    altered.msg[0] ^= 1;
+    const struct specimen wrong = {&altered, inputs[0].image};
 
     const long page = sysconf(_SC_PAGESIZE);
     require(page > 0 && STACK % page == 0, "unsupported page size");
@@ -113,7 +154,7 @@ int main(int argc, char **argv)
         c->variant = v;
         if (v) {
             /* Supply the caller-owned buffer up front. Never allocate in verify. */
-            c->len = lat_tiny_workspace(v - 1);
+            c->len = v == FIXED_KEY ? LAT_FIXED_BYTES : lat_tiny_workspace(v - 1);
             require(c->len && c->len <= SIZE_MAX - 2 * GUARD, "bad workspace size");
             uint8_t *buf = malloc(c->len + 2 * GUARD);
             require(buf && (uintptr_t)buf % 8 == 0, "workspace allocation failed");
@@ -121,10 +162,8 @@ int main(int argc, char **argv)
             c->workspace = buf + GUARD;
         }
 
-        c->input = &inputs[0];
-        inputs[0].msg[0] ^= 1;
+        c->input = &wrong;
         require(verify(c) == 0, "changed message accepted or API error");
-        inputs[0].msg[0] ^= 1;
         check_guards(c);
         for (unsigned i = 0; i < FIXTURES; ++i) {
             c->input = &inputs[i];
@@ -140,7 +179,7 @@ int main(int argc, char **argv)
     require(!munmap(area, extent), "stack cleanup failed");
 
     for (unsigned r = 0; r < rounds; ++r) {
-        /* Four rotations balance the position of each method in every block. */
+        /* Five rotations balance the position of each method in every block. */
         if (r % VARIANTS == 0) shuffle(variants, VARIANTS);
         shuffle(order, FIXTURES);
         for (unsigned j = 0; j < VARIANTS; ++j) {
@@ -155,10 +194,12 @@ int main(int argc, char **argv)
             uint64_t stop = ns();
             require(passed == FIXTURES && stop > start, "invalid timing batch");
             check_guards(c);
-            printf("%u,%s,%u,%u,%u,%" PRIu64 ",%zu,%zu\n", LEVEL, names[v], r, j,
-                   FIXTURES, stop - start, peak[v], c->len);
+            printf("%u,%s,%u,%u,%u,%" PRIu64 ",%zu,%zu,%u\n", LEVEL, names[v], r, j,
+                   FIXTURES, stop - start, peak[v], c->len,
+                   (unsigned)(v == FIXED_KEY ? IMAGE_BYTES : CRYPTO_PUBLICKEYBYTES));
         }
     }
     for (unsigned v = 1; v < VARIANTS; ++v) free(calls[v].workspace - GUARD);
+    require(!munmap(data, bytes), "input cleanup failed");
     return fflush(stdout) ? EXIT_FAILURE : EXIT_SUCCESS;
 }

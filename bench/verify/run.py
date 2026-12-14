@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import platform
+import runpy
 import statistics
 import subprocess
 import sys
@@ -25,9 +26,10 @@ REF = ("sign", "packing", "polyvec", "poly", "ntt", "reduce", "rounding",
        "fips202", "symmetric-shake")
 FLAGS = ["-std=c11", "-O3", "-fomit-frame-pointer", "-ffunction-sections",
          "-fdata-sections", "-Wall", "-Wextra", "-Wpedantic"]
-METHODS = ("reference", "compact", "minimal", "fast")
+METHODS = ("reference", "compact", "minimal", "fast", "fixed")
+FIXTURES = 8
 FIELDS = ("level", "method", "round", "position", "count", "batch_cpu_ns",
-          "stack_B", "workspace_B", "heap_B", "data_B", "bss_B")
+          "stack_B", "workspace_B", "key_B", "heap_B", "data_B", "bss_B")
 
 
 def output(*args, **kwargs):
@@ -50,9 +52,12 @@ def verifier(cc, objdir, flags, sources, entrypoints):
     """Keep only code reachable from public verification API roots."""
     objdir.mkdir()
     output(cc, *flags, "-c", *sources, cwd=objdir)
+    return prune(sorted(objdir.glob("*.o")), entrypoints, objdir / "verify-only.o")
+
+
+def prune(objects, entrypoints, linked):
     roots = [f"--undefined={symbol}" for symbol in entrypoints]
-    linked = objdir / "verify-only.o"
-    output("ld", "-r", "--gc-sections", *roots, *sorted(objdir.glob("*.o")), "-o", linked)
+    output("ld", "-r", "--gc-sections", *roots, *objects, "-o", linked)
     # Remove stale undefined symbols from discarded sections before inspecting imports.
     output("objcopy", "--strip-unneeded", linked)
     imports = {line.split()[-1] for line in output("nm", "-u", linked).decode().splitlines()}
@@ -76,30 +81,56 @@ def verifier(cc, objdir, flags, sources, entrypoints):
     return linked, (0, data, bss)
 
 
+def compile_images(level, public, compiler, checker):
+    """Compile each LFK1 key and validate every coefficient before starting the clock."""
+    record_size, remainder = divmod(len(public), FIXTURES)
+    if remainder or not record_size:
+        sys.exit("Unexpected public record length")
+    pk_size = 32 + 320 * (level // 10)
+    images = bytearray()
+    for offset in range(0, len(public), record_size):
+        pk = public[offset:offset + pk_size]
+        image = compiler(level, pk)
+        checker(level, pk, image)
+        images.extend(image)
+    print(f"ML-DSA-{level} verified {FIXTURES} images, SHA-256",
+          hashlib.sha256(images).hexdigest(), flush=True)
+    return images
+
+
 def measure(args, tmp):
     ref = tmp / "ref"
     export_ref(args.dilithium, ref)
     cc = args.cc
     root = args.project.resolve()
-    src = sorted(p for p in (root / "src").glob("tiny*") if p.suffix in (".c", ".h", ".inc"))
-    header = root / "include/lattice/tiny.h"
-    if not any(p.suffix == ".c" for p in src) or not header.is_file():
-        sys.exit("Pass --project pointing to the root with src/tiny*.c and include/lattice/tiny.h")
+    src = [p for p in (root / "src").glob("tiny*") if p.suffix in (".c", ".h", ".inc")]
+    src.extend(root / "src" / name for name in ("fixed.c", "stream.c"))
+    src.extend(root / "include/lattice" / name for name in ("fixed.h", "tiny.h", "stream.h"))
+    src.extend(root / "scripts" / name for name in ("compile_key.py", "check_key.py"))
     digest = hashlib.sha256()
-    for path in [*src, header]:
+    for path in sorted(src):
+        if not path.is_file():
+            sys.exit(f"Missing {path}, check --project")
         raw = path.read_bytes()
         dest = tmp / path.relative_to(root)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(raw)
         digest.update(raw)
-    files = sorted((tmp / "src").glob("tiny*.c"))
     print("Project source SHA-256", digest.hexdigest(), flush=True)
-    tiny_flags = [*FLAGS, "-I", tmp / "include"]
-    tiny, tiny_ram = verifier(cc, tmp / "tiny", tiny_flags, files,
-                              ("lat_tiny_verify", "lat_tiny_workspace"))
+    compiler = runpy.run_path(str(tmp / "scripts/compile_key.py"))["compile_key"]
+    checker = runpy.run_path(str(tmp / "scripts/check_key.py"))["check_key"]
+    flags_base = [*FLAGS, "-I", tmp / "include"]
+    tiny_roots = ("lat_tiny_verify", "lat_tiny_workspace")
+    fixed_roots = ("lat_fixed_verify",)
+    # Link the shared XOF only once. Independently account for the sections
+    # reachable from each verifier, including any shared static storage.
+    project, _ = verifier(cc, tmp / "project", flags_base, sorted((tmp / "src").glob("*.c")),
+                          tiny_roots + fixed_roots)
+    _, tiny_ram = prune([project], tiny_roots, tmp / "tiny-only.o")
+    _, fixed_ram = prune([project], fixed_roots, tmp / "fixed-only.o")
     rows = []
     for level, (mode, expected) in SETS.items():
-        flags = [*tiny_flags, "-I", ref, f"-DDILITHIUM_MODE={mode}"]
+        flags = [*flags_base, "-I", ref, f"-DDILITHIUM_MODE={mode}"]
         ref_files = [ref / f"{stem}.c" for stem in REF]
         reference, ref_ram = verifier(cc, tmp / str(level), flags, ref_files,
                                       [f"pqcrystals_dilithium{mode}_ref_verify"])
@@ -109,31 +140,35 @@ def measure(args, tmp):
         public = output(gen)
         if hashlib.sha256(public).hexdigest() != expected:
             sys.exit(f"Unexpected fixture digest for ML-DSA-{level}")
+        images = compile_images(level, public, compiler, checker)
         exe = tmp / "run"
-        output(cc, *flags, HERE / "run.c", HERE / "stack.S", reference, tiny,
+        output(cc, *flags, HERE / "run.c", HERE / "stack.S", reference, project,
                "-Wl,-z,now", "-o", exe)
-        samples = output(exe, str(args.rounds), input=public).decode()
+        samples = output(exe, str(args.rounds), input=public + images).decode()
         batch = list(csv.reader(io.StringIO(samples)))
         if len(batch) != len(METHODS) * args.rounds:
             sys.exit("Incomplete benchmark")
         for row in batch:
-            ram = ref_ram if row[1] == "reference" else tiny_ram
+            if int(row[0]) != level or row[1] not in METHODS or int(row[4]) != FIXTURES:
+                sys.exit("Unexpected benchmark record")
+            ram = {"reference": ref_ram, "fixed": fixed_ram}.get(row[1], tiny_ram)
             rows.append([int(row[0]), row[1], *map(int, row[2:]), *ram])
     return rows
 
 
 def report(rows, rounds):
-    print("set method     stack_B  work_B heap_B data_B bss_B observed_B   Q1_us median_us   Q3_us")
+    positions = sorted(list(range(len(METHODS))) * (rounds // len(METHODS)))
+    print("set method     stack_B  work_B   key_B heap_B data_B bss_B observed_B   Q1_us median_us   Q3_us")
     for level in SETS:
         for method in METHODS:
             batches = [r for r in rows if r[0] == level and r[1] == method]
             if (sorted(r[2] for r in batches) != list(range(rounds)) or
-                    sorted(r[3] for r in batches) != sorted(list(range(4)) * (rounds // 4))):
+                    sorted(r[3] for r in batches) != positions):
                 sys.exit("Unbalanced measurement order")
             us = [r[5] / r[4] / 1000 for r in batches]
             q1, median, q3 = statistics.quantiles(us, n=4, method="inclusive")
-            s, w, h, d, b = batches[0][6:]
-            print(f"{level:3} {method:9} {s:8} {w:7} {h:6} {d:6} {b:5} {s+w+h+d+b:10}"
+            s, w, key, h, d, b = batches[0][6:]
+            print(f"{level:3} {method:9} {s:8} {w:7} {key:7} {h:6} {d:6} {b:5} {s+w+h+d+b:10}"
                   f" {q1:8.1f} {median:9.1f} {q3:8.1f}")
 
 
@@ -143,13 +178,13 @@ def main():
     parser.add_argument("--project", type=Path, default=HERE.parents[1])
     parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
     parser.add_argument("--cpu", type=int, default=os.environ.get("LAT_BENCH_CPU"))
-    parser.add_argument("--rounds", type=int, default=24)
+    parser.add_argument("--rounds", type=int, default=25, help="multiple of 5 (default 25)")
     parser.add_argument("--csv", type=Path)
     args = parser.parse_args()
     if sys.platform != "linux" or platform.machine() != "x86_64":
         parser.error("This stack probe requires Linux x86-64")
-    if not 4 <= args.rounds <= 100000 or args.rounds % 4:
-        parser.error("Choose a multiple of four rounds between 4 and 100000")
+    if not len(METHODS) <= args.rounds <= 100000 or args.rounds % len(METHODS):
+        parser.error("Choose a multiple of five rounds between 5 and 100000")
     allowed = os.sched_getaffinity(0)
     cpu = min(allowed) if args.cpu is None else args.cpu
     if cpu not in allowed:
