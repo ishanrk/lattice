@@ -79,3 +79,18 @@ sanitize: | build
 	./build/check_safety
 	$(CC) $(CPPFLAGS) $(BASE) $(SAN_FLAGS) -DLAT_SHAKE4_FORCE_PORTABLE -DLAT_NO_SIMD_FILTER tests/test_safety.c $(SOURCES) $(LDFLAGS) -o build/check_safety_c
 	./build/check_safety_c
+
+build/census: scripts/census.c | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $< $(LDFLAGS) -o $@
+
+.PHONY: probes
+probes: build/liblattice.so build/portable.so build/census
+	./build/census
+	$(PYTHON) scripts/probes.py
+	$(PYTHON) scripts/probes.py --lib build/portable.so
+	$(PYTHON) scripts/layout.py AAAA BBBB CCCC DDDD
+	$(PYTHON) scripts/layout.py AABB AABB CCDD CCDD
+	$(PYTHON) scripts/layout.py AAA ABB BBC
+	$(PYTHON) scripts/layout.py AAB AAB BBC
+
+test: probes
