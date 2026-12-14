@@ -15,7 +15,7 @@ build/liblattice.so: $(SOURCES) $(HEADERS) Makefile | build
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -fPIC -shared $(SOURCES) $(LDFLAGS) -o $@
 
 build/portable.so: $(SOURCES) $(HEADERS) Makefile | build
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -DLAT_SHAKE4_FORCE_PORTABLE -fPIC -shared $(SOURCES) $(LDFLAGS) -o $@
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -DLAT_SHAKE4_FORCE_PORTABLE -DLAT_NO_SIMD_FILTER -fPIC -shared $(SOURCES) $(LDFLAGS) -o $@
 
 test: build/liblattice.so build/portable.so
 	$(PYTHON) tests/test_geometry.py
@@ -24,3 +24,20 @@ test: build/liblattice.so build/portable.so
 
 clean:
 	rm -rf build
+
+build/test_filter: tests/test_filter.c src/reject.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tests/test_filter.c src/reject.c $(LDFLAGS) -o $@
+
+build/test_filter_portable: tests/test_filter.c src/reject.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -DLAT_NO_SIMD_FILTER tests/test_filter.c src/reject.c $(LDFLAGS) -o $@
+
+build/test_queue: tests/test_queue.c src/matrix.c src/reject.c $(HEADERS) | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) tests/test_queue.c src/matrix.c src/reject.c $(LDFLAGS) -o $@
+
+.PHONY: test-matrix
+test-matrix: build/test_filter build/test_filter_portable build/test_queue
+	./build/test_filter
+	./build/test_filter_portable
+	./build/test_queue
+
+test: test-matrix
