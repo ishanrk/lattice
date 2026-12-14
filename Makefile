@@ -139,9 +139,11 @@ build/test_tiny_math: tests/test_tiny_math.c src/tiny.c $(HEADERS) | build
 
 .PHONY: tiny-basis algebra
 tiny-basis: build/test_tiny_math
+	$(PYTHON) scripts/sweep_bound.py
 	./build/test_tiny_math
 
 algebra: build/test_tiny_math
+	$(PYTHON) scripts/sweep_bound.py
 	./build/test_tiny_math --full
 
 tiny: tiny-basis

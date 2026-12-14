@@ -68,6 +68,8 @@ The verifier checks the strict response norm and canonical hint representation b
 
 For ML-DSA-87 the minimal mode opens $4\cdot 8\cdot 7=224$ matrix streams and regenerates 32 challenges. The compact mode opens 56 streams and regenerates eight challenges. The tradeoff is visible in [host timings](verification.md) and [Thumb instruction counts](../tests/arm/README.md). Workspace alone excludes stack. Inputs and descriptors are assumed readable in place and must remain immutable.
 
+The [sweep lower bound](sweeps.md) shows why a 192-byte accumulator requires four sweeps in the independent-column model, even when only the rounded row is requested.
+
 ## Independent tests
 
 Run `make tiny` for the short checks or `make algebra` for the full [C test](../tests/test_tiny_math.c).

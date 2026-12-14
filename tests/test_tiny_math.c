@@ -10,6 +10,8 @@
 } } while (0)
 
 static unsigned selected, block, accepted;
+static unsigned columns, visits, column;
+static uint32_t spectra[7][N];
 
 static void put_byte(uint64_t *s, unsigned i, unsigned x)
 {
@@ -26,6 +28,11 @@ void tiny_absorb(uint64_t *s, unsigned *pos, unsigned rate, const uint8_t *in, s
 {
     (void)s;
     CHECK(rate == 168 && in && ((*pos == 0 && len == 32) || (*pos == 32 && len == 2)));
+    if (columns && *pos == 32) {
+        column = in[0];
+        CHECK(in[1] == 0 && column == visits % columns);
+        ++visits;
+    }
     *pos += (unsigned)len;
 }
 
@@ -37,8 +44,11 @@ void tiny_perm(uint64_t *s)
     for (unsigned i = 0; i < 56; ++i) {
         unsigned draw = 56 * block + i;
         uint32_t x = Q;
-        if (block >= 2 && draw % 14 != 13)
-            x = accepted++ == selected;
+        if (block >= 2 && draw % 14 != 13) {
+            x = columns ? (accepted < N ? spectra[column][accepted] : 0)
+                        : (accepted == selected);
+            ++accepted;
+        }
         x |= (draw & 1) << 23;
         put_byte(s, 3 * i, x);
         put_byte(s, 3 * i + 1, x >> 8);
@@ -139,6 +149,76 @@ static void bilinear(unsigned exhaustive)
            pairs, pairs * N * 3);
 }
 
+/* A witness for the communication bound in docs/sweeps.md. All z_j = 1,
+ * no hints and t1 = 0. Set the sum to the left edge of high part 1. */
+static unsigned check_row(const params *p, uint32_t edge, unsigned at, uint32_t delta)
+{
+    const plan *sched = &plans[LAT_TINY_MINIMAL];
+    unsigned radix = p->bits == 18 ? 44 : 16;
+    uint64_t s[25];
+    uint8_t pk[32] = {0}, z[7 * 640], acc[192 + 96];
+    CHECK(sched->window == 64 && sched->tile == 32);
+    columns = p->l;
+    visits = 0;
+    for (unsigned j = 0; j < columns; ++j)
+        unit(z + j * 32 * p->bits, p->bits, 0);
+    for (unsigned off = 0; off < N; off += sched->window) {
+        matvec(s, p, sched, pk, z, 0, off, acc);
+        for (unsigned i = 0; i < sched->window; ++i) {
+            uint32_t x = load(acc + 3 * i);
+            CHECK(x == (i + off == at ? (edge + delta) % Q : edge));
+            if (i + off != at)
+                CHECK(high(x, 0, radix) == 1);
+        }
+    }
+    CHECK(visits == 4 * columns);
+    columns = 0;
+    return high((edge + delta) % Q, 0, radix);
+}
+
+static void hybrids(const params *p)
+{
+    unsigned radix = p->bits == 18 ? 44 : 16, last = p->l - 1u;
+    uint32_t alpha = (Q - 1) / radix, edge = alpha / 2 + 1;
+    CHECK(high(edge, 0, radix) == 1);
+    for (uint32_t d = 1; d < Q; ++d)
+        CHECK(high((edge + d) % Q, 0, radix) != 1 ||
+              high((edge + Q - d) % Q, 0, radix) != 1);
+    /* At a root x with x^256 = -1 the all-edge polynomial evaluates
+     * to 2*edge/(1-x). Fill all but one column independently. */
+    for (unsigned j = 0; j < N; ++j) {
+        uint32_t sum = product(2 * edge, power(1 + Q - root(j), Q - 2));
+        for (unsigned k = 0; k < last; ++k) {
+            spectra[k][j] = power(3 + j + 257 * k, 13);
+            sum = (sum + Q - spectra[k][j]) % Q;
+        }
+        spectra[last][j] = sum;
+    }
+    /* Walk between equal-sum rows by transferring d*X^i across columns.
+     * Changing just one of the two columns produces each crossed input. */
+    static const unsigned indices[] = {0, 31, 32, 63, 64, 127, 128, 191, 192, 255};
+    uint32_t shifts[] = {1, alpha - 1, alpha, Q / 2, Q - 1};
+    CHECK(check_row(p, edge, 0, 0) == 1);
+    for (unsigned k = 0; k < sizeof indices / sizeof *indices; ++k) {
+        unsigned i = indices[k], col = k % last;
+        uint32_t d = shifts[k % (sizeof shifts / sizeof *shifts)], diff[N];
+        for (unsigned j = 0; j < N; ++j) {
+            diff[j] = product(d, power(root(j), i));
+            spectra[col][j] = (spectra[col][j] + diff[j]) % Q;
+        }
+        unsigned plus = check_row(p, edge, i, d);
+        for (unsigned j = 0; j < N; ++j) {
+            spectra[col][j] = (spectra[col][j] + Q - diff[j]) % Q;
+            spectra[last][j] = (spectra[last][j] + Q - diff[j]) % Q;
+        }
+        unsigned minus = check_row(p, edge, i, Q - d);
+        CHECK(plus != 1 || minus != 1);
+        for (unsigned j = 0; j < N; ++j)
+            spectra[col][j] = (spectra[col][j] + diff[j]) % Q;
+        CHECK(check_row(p, edge, i, 0) == 1);
+    }
+}
+
 static void hints(void)
 {
     for (unsigned r = 16; r <= 44; r += 28) {
@@ -170,6 +250,10 @@ int main(int argc, char **argv)
     CHECK(lat_tiny_workspace(3) == 0 && lat_tiny_check(NULL, NULL, 0) == -1);
     forward_basis();
     hints();
+    hybrids(&p44);
+    hybrids(&p65);
+    hybrids(&p87);
+    puts("PASS four-sweep hybrids at all levels and every nonzero rounding shift");
     bilinear(argc == 2);
     return 0;
 }
