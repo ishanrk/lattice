@@ -1,5 +1,5 @@
 /* Test-only tracing of public verification, never linked into the library.
- * Capture the two final absorb calls in the May 17 translation unit. */
+ * Capture the two final absorb calls in the reference translation unit. */
 #include <stdint.h>
 #include <string.h>
 #include "mldsa_shake.h"

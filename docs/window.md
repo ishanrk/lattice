@@ -78,7 +78,7 @@ Run `make tiny` for the short checks or `make algebra` for the full [C test](../
 * Check both hint values for both decomposition moduli at all 8,380,417 canonical residues.
 * Replace only the SHAKE stream in the algebra test. For each of the 65,536 basis pairs $(z=X^i,\widehat A=e_j)$, the expected coefficient at position $r$ equals $x_j^{i-r}/256$. The test checks all 50,331,648 resulting coefficients across the three schedules. The synthetic stream starts with two completely rejected blocks and mixes rejected draws and high discarded bits thereafter.
 
-Equality on the basis determines a bilinear map. This argument uses linearity of folding, the transforms and projection, and bilinearity of pointwise multiplication. The basis test alone cannot exclude arbitrary nonlinear implementation errors. Independent [real signature replays](tiny-tests.md) and [the earlier ML-DSA-44 implementation](../tests/legacy/README.md) check the integrated hash, encoding and verification decisions.
+Equality on the basis determines a bilinear map. This argument uses linearity of folding, the transforms and projection, and bilinearity of pointwise multiplication. The basis test alone cannot exclude arbitrary nonlinear implementation errors. Independent [real signature replays](tiny-tests.md) check the integrated hash, encoding and verification decisions.
 
 ## Related work
 

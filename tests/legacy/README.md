@@ -1,24 +1,14 @@
-# Replaying the original ML-DSA-44 verifier
-
-The 2026 development history of Ishan Kumthekar's [ML-DSA project](https://github.com/ishanrk/MLDSA_NTT_Algebraic_Fault_Detection) gives a useful reference for checking the compact schedules. These dates refer to commits in the repository.
-
-| Date | Implementation |
-| --- | --- |
-| March 22 | [Forward and inverse NTT](https://github.com/ishanrk/MLDSA_NTT_Algebraic_Fault_Detection/commit/e9fc1fc9076fd7044510fc98d14f83205855446f) |
-| April 18 | [SHAKE](https://github.com/ishanrk/MLDSA_NTT_Algebraic_Fault_Detection/commit/6c419675584c386d01e4f90e5f8e780546f746d3) |
-| May 5 | [Matrix and polynomial samplers](https://github.com/ishanrk/MLDSA_NTT_Algebraic_Fault_Detection/commit/1349dcfd7b333a04ea9c7600ff3bd904ea05fab8) |
-| May 17 | [ML-DSA-44 verification](https://github.com/ishanrk/MLDSA_NTT_Algebraic_Fault_Detection/blob/72c6a3f30ad0faa990dd3324500f0412760e51c8/src/verify.c) |
+# Compare the full ML-DSA-44 hash input
 
 The original verifier expands a 4 by 4 matrix, transforms complete polynomials and packs all four result rows before hashing. The new implementation generates matrix coefficients as needed and absorbs the encoded result incrementally. Matching the entire hash input checks the order and values of the reconstructed coefficients, including on inputs for which both versions reject.
 
 ## Run the optional comparison
 
-Use a local Git repository containing the May 17 commit. The following commands start in the project root. Omit the clone if the repository is already available.
+The test expects a local Git checkout of the reference implementation containing the exact revision named in `check.py`. It is optional and makes no network requests.
 
-~~~sh
-git clone --no-checkout https://github.com/ishanrk/MLDSA_NTT_Algebraic_Fault_Detection.git ../original-mldsa
-python3 tests/legacy/check.py ../original-mldsa
-~~~
+```sh
+python3 tests/legacy/check.py PATH_TO_REFERENCE
+```
 
 The test reads the pinned source blobs with Git and compiles the verification routines in a temporary directory. The working tree and current branch of the supplied repository are irrelevant. Python 3, Git and a host C compiler supporting shared libraries are sufficient. No signing routine or private key is used.
 

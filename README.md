@@ -45,7 +45,7 @@ The [x86-64 benchmark](docs/verification.md) measures the cost against the pq-cr
 | `make algebra` | Every pair of a response monomial and a spectral unit vector, with 50,331,648 reconstructed coefficients checked across the three modes. |
 | `make tiny-openssl` | Regenerates the signed fixtures and checks 207 decisions against OpenSSL 3.5 or later with ML-DSA support. |
 
-The [external vector tests](docs/tiny-tests.md) cover 45 applicable NIST ACVP cases and 631 Wycheproof cases in every mode. The [comparison with the May 17 ML-DSA-44 verifier](tests/legacy/README.md) checks the entire 832-byte input to the final hash. All 18 comparisons matched, including five changed inputs per mode.
+The [external vector tests](docs/tiny-tests.md) cover 45 applicable NIST ACVP cases and 631 Wycheproof cases in every mode.
 
 The [C API](include/lattice/tiny.h) implements pure ML-DSA verification for public inputs. It uses variable time and needs immutable inputs during verification. This is an experimental implementation. The demo uses public test keys and has no boot policy or rollback handling. Physical board timings and production validation remain open.
 
