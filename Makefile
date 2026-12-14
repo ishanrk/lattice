@@ -67,3 +67,7 @@ prove:
 	CC="$(CC)" $(PYTHON) scripts/prove_round.py
 
 test: prove
+
+.PHONY: bench
+bench: | build
+	CC="$(CC)" $(PYTHON) bench/run.py --csv build/bench.csv
