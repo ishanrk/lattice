@@ -61,3 +61,9 @@ DSA_SUITE ?= ../crypto-benchmark
 .PHONY: dsa
 dsa: build/liblattice.so
 	$(PYTHON) tests/replay_ball.py --repo "$(DSA_SUITE)" --lib build/liblattice.so
+
+.PHONY: prove
+prove:
+	CC="$(CC)" $(PYTHON) scripts/prove_round.py
+
+test: prove
