@@ -94,3 +94,12 @@ probes: build/liblattice.so build/portable.so build/census
 	$(PYTHON) scripts/layout.py AAB AAB BBC
 
 test: probes
+
+build/minimum: scripts/minimum.c | build
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $< $(LDFLAGS) -o $@
+
+.PHONY: minimum
+minimum: build/minimum
+	./build/minimum
+
+probes: minimum
