@@ -149,3 +149,5 @@ tiny: tiny-basis
 .PHONY: firmware
 firmware:
 	$(M4_PYTHON) examples/firmware/demo.py
+	$(M4_PYTHON) tests/arm/stack.py --firmware build/firmware/demo.elf --max-stack 288 --json build/firmware/stack.json
+	$(M4_PYTHON) tests/arm/test_firmware_stack.py build/firmware/demo.elf

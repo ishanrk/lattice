@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bound the downward SP excursion of the linked, freestanding arm_verify ELF."""
+"""Bound the downward SP excursion of a linked Cortex-M4 verifier ELF."""
 
 import argparse
 from collections import deque
@@ -7,6 +7,7 @@ import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
+import struct
 
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_MCLASS, CS_MODE_THUMB
 from capstone.arm import (ARM_CC_AL, ARM_OP_IMM, ARM_OP_MEM, ARM_OP_REG,
@@ -19,7 +20,36 @@ def check(ok, reason):
         raise ValueError(reason)
 
 
-def functions(image):
+DEMO_WORKSPACE = 688
+
+
+def check_reset(elf, loads, text):
+    """Validate the exact reset stub and 1 KiB SRAM layout from demo.ld."""
+    vectors, = [s for s in elf.iter_sections() if s.name == ".vectors"]
+    vector_load, = [p for p in loads if p["p_vaddr"] == 0]
+    check(vectors["sh_addr"] == 0 and vectors["sh_flags"] == 2
+          and vectors.data() == struct.pack("<II", 0x20000400, 9)
+          and vector_load["p_flags"] == 4 and vector_load["p_paddr"] == 0
+          and vector_load["p_memsz"] == vector_load["p_filesz"] == 8
+          and vector_load["p_offset"] == vectors["sh_offset"], "unexpected reset vectors")
+    ram, = [p for p in loads if p["p_flags"] & 2]
+    work, = [s for s in elf.iter_sections() if s["sh_flags"] & 3 == 3 and s["sh_size"]]
+    check(work.name == ".workspace" and work["sh_type"] == "SHT_NOBITS"
+          and ram["p_flags"] == 6 and ram["p_filesz"] == 0
+          and ram["p_paddr"] == ram["p_vaddr"] == work["sh_addr"] == 0x20000000
+          and ram["p_memsz"] == work["sh_size"] == DEMO_WORKSPACE, "unexpected SRAM layout")
+    # At 0x08, BL 0x10 sets LR to 0x0d. At 0x0c, B.W 0x0c loops without touching SP.
+    check(text.data()[:8] == bytes.fromhex("00f002f8 fff7febf"), "unexpected reset stub")
+    table = elf.get_section_by_name(".symtab")
+    for name, address, kind in [("Reset_Handler", 9, "STT_FUNC"), ("demo_stop", 12, "STT_NOTYPE")]:
+        sym, = table.get_symbol_by_name(name) or []
+        check(sym["st_value"] == address and sym["st_info"].type == kind
+              and sym["st_size"] == 0 and sym["st_shndx"] == elf.get_section_index(".text"),
+              f"unexpected {name}")
+    return vector_load
+
+
+def functions(image, firmware=False):
     """Accept only the mapping and layout produced by the test's M4 linker script."""
     elf = ELFFile(BytesIO(image))
     check(elf.elfclass == 32 and elf.little_endian and elf["e_machine"] == "EM_ARM"
@@ -32,26 +62,31 @@ def functions(image):
     check(sum(s.name == ".text" for s in elf.iter_sections()) == 1, "ambiguous .text")
     base, size = text["sh_addr"], text["sh_size"]
     check(text.name == ".text" and text["sh_flags"] == 6 and text["sh_type"] == "SHT_PROGBITS"
-          and base == 0x08000000 and 0 < size <= 0x40000, "unexpected code section")
+          and base == (8 if firmware else 0x08000000) and 0 < size <= 0x40000, "unexpected code section")
     loads = [p for p in elf.iter_segments() if p["p_type"] == "PT_LOAD"]
     code, = [p for p in loads if p["p_flags"] & 1]
     check(code["p_flags"] == 5 and code["p_vaddr"] == code["p_paddr"] == base
           and code["p_memsz"] == code["p_filesz"] == size
           and code["p_offset"] == text["sh_offset"], "executable segment mismatch")
+    vectors = check_reset(elf, loads, text) if firmware else None
     for p in loads:
-        check(p is code or p["p_vaddr"] >= base + size, "overlapping load segments")
+        check(p is code or p is vectors or p["p_vaddr"] >= base + size, "overlapping load segments")
     for s in elf.iter_sections():
         if s["sh_flags"] & 2 and s["sh_size"] and s.name != ".text":
-            check(s["sh_addr"] >= base + size, "overlapping allocated sections")
+            check((firmware and s.name == ".vectors") or s["sh_addr"] >= base + size,
+                  "overlapping allocated sections")
         check(s["sh_type"] not in ("SHT_REL", "SHT_RELA", "SHT_DYNAMIC"), "unresolved linkage")
 
     index = elf.get_section_index(".text")
     symbols, markers = [], []
     for sym in elf.get_section_by_name(".symtab").iter_symbols():
         a = sym["st_value"]
+        if firmware and sym.name == "demo_stop":
+            continue  # Already validated in check_reset.
         if sym["st_info"].type == "STT_FUNC":
             check(sym["st_shndx"] == index and a & 1 and sym.name, "non-Thumb function")
-            symbols.append((a - 1, sym["st_size"], sym.name))
+            length = 8 if firmware and sym.name == "Reset_Handler" else sym["st_size"]
+            symbols.append((a - 1, length, sym.name))
         elif sym["st_shndx"] == index:
             check(sym.name.split(".")[0] == "$t" and sym["st_info"].type == "STT_NOTYPE",
                   f"unexpected .text symbol {sym.name}")
@@ -67,8 +102,12 @@ def functions(image):
               f"overlap, gap or invalid extent at {name}")
         end = a + length
         bodies[a] = (name, data[a-base:end-base])
-    check(end == base + size and elf["e_entry"] == base + 1
-          and bodies[base][0] == "arm_verify", "wrong entry or incomplete .text coverage")
+    check(end == base + size and elf["e_entry"] == base + 1, "wrong entry or incomplete .text coverage")
+    if firmware:
+        check(bodies.pop(8)[0] == "Reset_Handler" and 16 in bodies
+              and bodies[16][0] == "verify_image", "wrong reset call target")
+    else:
+        check(bodies[base][0] == "arm_verify", "wrong verifier entry")
     return bodies
 
 
@@ -228,16 +267,31 @@ def analyze(bodies):
                 path=entry["path"], functions=results)
 
 
+def analyze_image(image, firmware=False):
+    report = analyze(functions(image, firmware))
+    if firmware:
+        bound = report["stack_bytes"]
+        check(bound + DEMO_WORKSPACE <= 1024, "stack would overlap workspace")
+        path = [["Reset_Handler", 0]] + report["path"]
+        call = dict(pc="0x8", kind="call", callee="verify_image", depth=0)
+        report["functions"]["Reset_Handler"] = dict(local=0, bound=bound, path=path,
+            calls=[call], instructions=2, reachable=2)
+        report.update(entry="Reset_Handler", path=path, workspace_bytes=DEMO_WORKSPACE,
+                      spare_bytes=1024 - DEMO_WORKSPACE - bound)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
+    parser.add_argument("--firmware", action="store_true", help="require the firmware demo reset image")
     parser.add_argument("--json", type=Path, help="write frames, edges and bound")
     parser.add_argument("--max-stack", type=int, help="fail if the static SP bound exceeds this many bytes")
     args = parser.parse_args()
     if args.json and args.json.exists() and args.json.samefile(args.elf):
         parser.error("JSON output must differ from the ELF")
     image = args.elf.read_bytes()
-    report = analyze(functions(image))
+    report = analyze_image(image, args.firmware)
     digest = hashlib.sha256(image).hexdigest()
     report["elf_sha256"] = digest
     if args.max_stack is not None:
@@ -250,6 +304,9 @@ def main():
         print(f"{name:22s} local {f['local']:3d}   with callees {f['bound']:3d} bytes")
     print("Path", " -> ".join(f"{n} (+{d})" for n, d in report["path"]))
     print(f"Static SP bound from {report['entry']}: {report['stack_bytes']} bytes")
+
+    if args.firmware:
+        print(f"SRAM: {DEMO_WORKSPACE} bytes workspace, {report['spare_bytes']} bytes spare")
 
 
 if __name__ == "__main__":

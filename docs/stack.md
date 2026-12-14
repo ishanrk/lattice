@@ -32,6 +32,29 @@ Adding the workspace to this common bound gives the verifier's RAM budget
 when the request and inputs live in flash. A different wrapper, linker, compiler,
 optimization level or source revision needs its own analysis.
 
+## Firmware reset image
+
+Build the firmware demo and check its separate linked ELF from the project root.
+
+```sh
+.venv-m4/bin/python tests/arm/stack.py --firmware build/firmware/demo.elf --max-stack 288 --json build/firmware/stack.json
+.venv-m4/bin/python tests/arm/test_firmware_stack.py build/firmware/demo.elf
+```
+
+The firmware profile checks both vector words, the single writable segment and
+the exact eight bytes of the reset handler. The initial SP is `0x20000400`.
+At address 8 a Thumb `BL` calls `verify_image` at address 16. On normal return,
+execution stays in the branch at address 12. Neither instruction changes SP.
+The same control-flow analysis starts at `verify_image`, whose tail branch to
+`lat_tiny_check` also uses no stack. This gives a **288-byte bound from reset**
+for the linked demo. With a 688-byte workspace, the bound places SP at or above
+`0x200002e0`, 48 bytes above the workspace end at `0x200002b0`.
+
+The test changes the initial SP, reset vector, call target, stop loop and
+workspace size in separate in-memory copies and requires each to be rejected.
+The reset profile is specific to this demo. Other startup code and interrupt
+handling need separate analysis.
+
 ## Method
 
 1. Check the ARMv7E-M ELF attributes, entry point, sole executable segment,

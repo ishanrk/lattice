@@ -9,10 +9,10 @@ From the repository root on Linux x86-64 with Python 3.12 and a host C compiler,
 ```sh
 python3 -m venv .venv-m4
 .venv-m4/bin/python -m pip install --only-binary=:all: -r tests/arm/requirements.txt
-.venv-m4/bin/python examples/firmware/demo.py
+make firmware
 ```
 
-The script builds `build/firmware/demo.elf`, then starts three fresh emulators. Each run uses the same linked program. The host flips one bit in a copy of flash before starting each negative test.
+The demo builds `build/firmware/demo.elf`, then starts three fresh emulators. Each run uses the same linked program. The host flips one bit in a copy of flash before starting each negative test.
 
 | Flash contents | Result in r0 | Workspace | Peak stack | Observed instructions |
 |---|---:|---:|---:|---:|
@@ -26,7 +26,9 @@ The [linker script](demo.ld) places the first two vector words at address zero. 
 
 Flash holds the public key, signature, context, request and image. The only writable section is the workspace at the bottom of SRAM. The stack grows down from 0x20000400. The runner checks the actual memory mappings and monitors the stack pointer at every instruction, including the reset handler. It also checks a fill pattern for writes below the lowest observed stack pointer.
 
-This is a functional emulator demonstration with public test keys. It has no interrupt handlers, production trust policy or device access. The measured peak covers these paths and this compiler build. Instruction counts are emulator hook events. Timing, board behavior and worst-case stack usage require separate measurements.
+After emulation the [static stack checker](../../docs/stack.md#firmware-reset-image) independently bounds stack movement from the reset vector in the same linked program. It checks both vector words, the reset code and the workspace, then follows the control flow of the Thumb instructions. The bound is 288 bytes. The build also checks that five altered copies fail the analysis.
+
+This is a functional emulator demonstration with public test keys. It has no interrupt handlers, production trust policy or device access. The measured peak covers these paths and this compiler build. Instruction counts are emulator hook events. Other builds, interrupts and physical board timings need separate analysis.
 
 ## Reproduce the signature fixture
 
