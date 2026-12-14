@@ -24,7 +24,7 @@ static const profile levels[] = {
 
 typedef struct {
     uint8_t pk[2592 + 1], sig[4627 + 1];
-    uint8_t msg[65537], ctx[256];
+    uint8_t msg[131072], ctx[256];
     size_t mlen, clen;
 } specimen;
 
@@ -65,13 +65,26 @@ static EVP_PKEY *keygen(const profile *p, unsigned tag, uint8_t *pk)
 }
 
 static void sign_test(const profile *p, EVP_SIGNATURE *algorithm,
-                      EVP_PKEY *key, specimen *v, size_t mlen, size_t clen)
+                      EVP_PKEY *key, specimen *v, size_t mlen, size_t clen, int firmware)
 {
     int deterministic = 1;
     v->mlen = mlen;
     v->clen = clen;
-    fill(v->msg, mlen, 13u);
-    fill(v->ctx, clen, 0u);
+    check(mlen <= sizeof v->msg && clen <= 255, "fixture lengths");
+    if (firmware) {
+        static const char label[] = "lattice-demo-firmware-v1";
+        static const char context[] = "lattice-firmware-v1";
+        check(clen == sizeof context - 1, "firmware context");
+        memcpy(v->ctx, context, clen);
+        EVP_MD_CTX *xof = EVP_MD_CTX_new();
+        check(xof && EVP_DigestInit_ex(xof, EVP_shake256(), NULL) &&
+              EVP_DigestUpdate(xof, label, sizeof label - 1) &&
+              EVP_DigestFinalXOF(xof, v->msg, mlen), "public example image");
+        EVP_MD_CTX_free(xof);
+    } else {
+        fill(v->msg, mlen, 13u);
+        fill(v->ctx, clen, 0u);
+    }
     OSSL_PARAM params[] = {
         OSSL_PARAM_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, v->ctx, clen),
         OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_DETERMINISTIC, &deterministic),
@@ -116,7 +129,7 @@ static void hex(const char *label, const uint8_t *buf, size_t n)
 static void fixture(const profile *p, EVP_SIGNATURE *alg, EVP_PKEY *key,
                     specimen *v)
 {
-    sign_test(p, alg, key, v, 69, 9);
+    sign_test(p, alg, key, v, 69, 9, 0);
     check(verify_oracle(p, alg, v), "offline signature");
     printf("level=%u\n", p->level);
     hex("pk", v->pk, p->pklen);
@@ -159,7 +172,7 @@ static void exercise(const profile *p, EVP_SIGNATURE *alg, specimen *v)
     for (unsigned k = 0; k < 2; ++k) {
         EVP_PKEY *key = keygen(p, p->level + k, v->pk);
         for (size_t i = k; i < sizeof(cases)/sizeof(cases[0]); i += 2) {
-            sign_test(p, alg, key, v, cases[i][0], cases[i][1]);
+            sign_test(p, alg, key, v, cases[i][0], cases[i][1], 0);
             compare(p, alg, v, 1, "valid signature");
         }
         EVP_PKEY_free(key);
@@ -198,19 +211,29 @@ int main(int argc, char **argv)
 {
     static specimen v;
     int fixtures = argc == 2 && strcmp(argv[1], "--fixtures") == 0;
-    if (argc != 1 && !fixtures) {
-        fprintf(stderr, "Usage: %s [--fixtures]\n", argv[0]);
+    int firmware = argc == 2 && strcmp(argv[1], "--firmware") == 0;
+    if (argc != 1 && !fixtures && !firmware) {
+        fprintf(stderr, "Usage: %s [--fixtures | --firmware]\n", argv[0]);
         return EXIT_FAILURE;
     }
     for (size_t i = 0; i < sizeof(levels)/sizeof(levels[0]); ++i) {
         const profile *p = &levels[i];
         EVP_SIGNATURE *alg = EVP_SIGNATURE_fetch(NULL, p->algorithm, NULL);
         check(alg != NULL, "loading ML-DSA provider");
-        if (fixtures) {
+        if (firmware && p->level == 87) {
+            EVP_PKEY *key = keygen(p, p->level, v.pk);
+            sign_test(p, alg, key, &v, sizeof v.msg, sizeof "lattice-firmware-v1" - 1, 1);
+            compare(p, alg, &v, 1, "firmware");
+            puts("level=87");
+            hex("pk", v.pk, p->pklen);
+            hex("sig", v.sig, p->siglen);
+            hex("ctx", v.ctx, v.clen);
+            EVP_PKEY_free(key);
+        } else if (fixtures) {
             EVP_PKEY *key = keygen(p, p->level, v.pk);
             fixture(p, alg, key, &v);
             EVP_PKEY_free(key);
-        } else {
+        } else if (!firmware) {
             exercise(p, alg, &v);
         }
         EVP_SIGNATURE_free(alg);

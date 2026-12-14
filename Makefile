@@ -120,6 +120,8 @@ build/tiny_openssl: tests/tiny_openssl.c src/tiny.c src/tiny_xof.c $(HEADERS) | 
 tiny-openssl: build/tiny_openssl
 	./build/tiny_openssl --fixtures > build/tiny.txt
 	cmp tests/data/tiny.txt build/tiny.txt
+	./build/tiny_openssl --firmware > build/firmware.txt
+	cmp examples/firmware/fixture.txt build/firmware.txt
 	./build/tiny_openssl
 
 test: tiny
@@ -143,3 +145,7 @@ algebra: build/test_tiny_math
 	./build/test_tiny_math --full
 
 tiny: tiny-basis
+
+.PHONY: firmware
+firmware:
+	$(M4_PYTHON) examples/firmware/demo.py
